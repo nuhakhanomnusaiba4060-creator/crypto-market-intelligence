@@ -1,0 +1,175 @@
+
+name: Fix OnChain Metric Upsert
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fix-onchain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Configure Git SHA-256
+        run: |
+          git config --global init.defaultObjectFormat sha256
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set Up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Fix OnChain Repository
+        run: |
+          cat > src/database/repositories/onchain.py <<'PY'
+          """Repository for historical on-chain metrics."""
+
+          from datetime import datetime
+
+          from sqlalchemy import select
+          from sqlalchemy.orm import Session
+
+          from src.database.models import OnChainMetric
+          from src.database.repositories.base import BaseRepository
+
+
+          class OnChainMetricRepository(BaseRepository[OnChainMetric]):
+              def __init__(self, session: Session) -> None:
+                  super().__init__(session, OnChainMetric)
+
+              def save_metric(self, **values) -> OnChainMetric:
+                  """Insert or update a metric using its natural unique key.
+
+                  asset_id is optional. None represents a network-level
+                  metric that is not associated with a specific asset.
+                  """
+
+                  values.setdefault("asset_id", None)
+
+                  key_fields = (
+                      "asset_id",
+                      "metric_name",
+                      "observed_at",
+                  )
+
+                  missing = [
+                      field for field in key_fields
+                      if field not in values
+                  ]
+
+                  if missing:
+                      raise ValueError(
+                          f"Missing metric key fields: {missing}"
+                      )
+
+                  statement = select(OnChainMetric).where(
+                      OnChainMetric.metric_name == values["metric_name"],
+                      OnChainMetric.observed_at == values["observed_at"],
+                  )
+
+                  asset_id = values["asset_id"]
+
+                  if asset_id is None:
+                      statement = statement.where(
+                          OnChainMetric.asset_id.is_(None)
+                      )
+                  else:
+                      statement = statement.where(
+                          OnChainMetric.asset_id == asset_id
+                      )
+
+                  existing = self.session.scalars(
+                      statement.limit(1)
+                  ).first()
+
+                  if existing is not None:
+                      return self.update(existing, **values)
+
+                  return self.create(**values)
+
+              def get_metric_history(
+                  self,
+                  metric_name: str,
+                  *,
+                  asset_id: int | None = None,
+                  start: datetime | None = None,
+                  end: datetime | None = None,
+                  limit: int = 500,
+              ) -> list[OnChainMetric]:
+                  if limit < 1 or limit > 1000:
+                      raise ValueError(
+                          "limit must be between 1 and 1000."
+                      )
+
+                  statement = select(OnChainMetric).where(
+                      OnChainMetric.metric_name == metric_name
+                  )
+
+                  if asset_id is not None:
+                      statement = statement.where(
+                          OnChainMetric.asset_id == asset_id
+                      )
+
+                  if start is not None:
+                      statement = statement.where(
+                          OnChainMetric.observed_at >= start
+                      )
+
+                  if end is not None:
+                      statement = statement.where(
+                          OnChainMetric.observed_at <= end
+                      )
+
+                  statement = (
+                      statement
+                      .order_by(OnChainMetric.observed_at.desc())
+                      .limit(limit)
+                  )
+
+                  return list(self.session.scalars(statement).all())
+          PY
+
+      - name: Validate Python Syntax
+        run: |
+          python -m compileall -q src/database
+
+      - name: Run Repository Tests
+        run: |
+          python -m pytest tests/test_repositories.py -v
+
+      - name: Run Full Test Suite
+        run: |
+          python -m pytest -q
+
+      - name: Check Dependencies
+        run: |
+          python -m pip check
+
+      - name: Commit Fix
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add src/database/repositories/onchain.py
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "fix: support network-level on-chain metrics"
+            git push origin HEAD:main
+          fi

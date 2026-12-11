@@ -1,3 +1,5 @@
+"""DeFiLlama Free API integration."""
+
 from src.data_sources.defillama.client import (
     DeFiLlamaAPIError,
     DeFiLlamaClient,
@@ -7,6 +9,10 @@ from src.data_sources.defillama.collector import (
     CollectedDataset,
     DeFiLlamaCollector,
 )
+from src.data_sources.defillama.database import (
+    PersistenceResult,
+    persist_collection_report,
+)
 
 __all__ = [
     "DeFiLlamaAPIError",
@@ -14,18 +20,6 @@ __all__ = [
     "CollectionReport",
     "CollectedDataset",
     "DeFiLlamaCollector",
-]
-
-from src.data_sources.defillama.quality import (
-    DatasetQuality,
-    DeFiLlamaQualityValidator,
-    QualityIssue,
-    QualityReport,
-)
-
-__all__ += [
-    "DatasetQuality",
-    "DeFiLlamaQualityValidator",
-    "QualityIssue",
-    "QualityReport",
+    "PersistenceResult",
+    "persist_collection_report",
 ]

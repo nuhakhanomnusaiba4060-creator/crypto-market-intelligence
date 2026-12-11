@@ -36,10 +36,11 @@ jobs:
           python -m pip install -r requirements-dev.txt
 
       - name: Create Repository Layer
+        shell: bash
         run: |
           set -euo pipefail
 
-          mkdir -p src/database/repositories
+          mkdir -p src/database/repositories tests
 
           cat > src/database/repositories/base.py <<'PY'
           """Generic SQLAlchemy repository operations."""
@@ -72,7 +73,7 @@ jobs:
                   self.model = model
 
               def create(self, **values: Any) -> ModelType:
-                  """Add a new record and flush it to obtain generated fields."""
+                  """Add a new record and flush it."""
 
                   record = self.model(**values)
                   self.session.add(record)
@@ -108,7 +109,7 @@ jobs:
                   descending: bool = False,
                   **filters: Any,
               ) -> list[ModelType]:
-                  """Return a paginated list with optional exact filters."""
+                  """Return paginated records with exact filters."""
 
                   if offset < 0:
                       raise ValueError("offset cannot be negative.")
@@ -134,6 +135,7 @@ jobs:
                   statement = statement.order_by(
                       sort_column.desc() if descending else sort_column.asc()
                   )
+
                   statement = statement.offset(offset).limit(limit)
 
                   return list(self.session.scalars(statement).all())
@@ -341,10 +343,7 @@ jobs:
                   return self.get_one_by(external_id=external_id)
 
               def save_news(self, **values) -> News:
-                  """Update an existing article or insert a new one.
-
-                  Articles without an external ID are inserted separately.
-                  """
+                  """Update existing article or insert a new one."""
 
                   external_id = values.get("external_id")
 
@@ -409,7 +408,10 @@ jobs:
                   super().__init__(session, OnChainMetric)
 
               def save_metric(self, **values) -> OnChainMetric:
-                  """Insert or update a metric using its natural unique key."""
+                  """Insert or update an asset or network-level metric."""
+
+                  # Network-level metrics do not require an asset_id.
+                  values.setdefault("asset_id", None)
 
                   key_fields = (
                       "asset_id",
@@ -443,7 +445,9 @@ jobs:
                           OnChainMetric.asset_id == asset_id
                       )
 
-                  existing = self.session.scalars(statement.limit(1)).first()
+                  existing = self.session.scalars(
+                      statement.limit(1)
+                  ).first()
 
                   if existing is not None:
                       return self.update(existing, **values)
@@ -466,7 +470,11 @@ jobs:
                       OnChainMetric.metric_name == metric_name
                   )
 
-                  if asset_id is not None:
+                  if asset_id is None:
+                      statement = statement.where(
+                          OnChainMetric.asset_id.is_(None)
+                      )
+                  else:
                       statement = statement.where(
                           OnChainMetric.asset_id == asset_id
                       )
@@ -586,7 +594,12 @@ jobs:
           PY
 
       - name: Create Repository Tests
+        shell: bash
         run: |
+          set -euo pipefail
+
+          mkdir -p tests
+
           cat > tests/test_repositories.py <<'PY'
           """Tests for database repositories."""
 
@@ -860,7 +873,10 @@ jobs:
           python -m pip check
 
       - name: Commit Repository Layer
+        shell: bash
         run: |
+          set -euo pipefail
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 

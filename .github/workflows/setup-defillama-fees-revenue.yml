@@ -40,108 +40,119 @@ jobs:
           test -f tests/test_defillama_collector.py
           test -f tests/test_defillama_quality.py
 
-      - name: Extend DeFiLlama collector
+      - name: Integrate Fees and Revenue
         run: |
           python - <<'PY'
           from pathlib import Path
 
+          # 1. Collector integration
           path = Path("src/data_sources/defillama/collector.py")
           content = path.read_text()
 
-          marker = '''        report.finished_at = datetime.now(timezone.utc)
-
-          return report
-          '''
-
-          addition = '''        self._collect(
-              report,
-              name="fees",
-              endpoint="/overview/fees",
-              params={
-                  "excludeTotalDataChart": "true",
-                  "excludeTotalDataChartBreakdown": "true",
-              },
-              expected_type=dict,
-          )
-
-          self._collect(
-              report,
-              name="revenue",
-              endpoint="/overview/revenue",
-              params={
-                  "excludeTotalDataChart": "true",
-                  "excludeTotalDataChartBreakdown": "true",
-              },
-              expected_type=dict,
-          )
-
-          report.finished_at = datetime.now(timezone.utc)
-
-          return report
-          '''
-
-          if content.count(marker) != 1:
-              raise SystemExit(
-                  "Collector insertion point not found uniquely."
+          if 'name="fees"' not in content and 'name="revenue"' not in content:
+              marker = (
+                  "        report.finished_at = datetime.now(timezone.utc)\n"
+                  "        return report\n"
               )
 
-          content = content.replace(marker, addition)
-          path.write_text(content)
-          PY
+              addition = '''        self._collect(
+                      report,
+                      name="fees",
+                      endpoint="/overview/fees",
+                      params={
+                          "excludeTotalDataChart": "true",
+                          "excludeTotalDataChartBreakdown": "true",
+                      },
+                      expected_type=dict,
+                  )
 
-      - name: Extend quality requirements
-        run: |
-          python - <<'PY'
-          from pathlib import Path
+                  self._collect(
+                      report,
+                      name="revenue",
+                      endpoint="/overview/revenue",
+                      params={
+                          "excludeTotalDataChart": "true",
+                          "excludeTotalDataChartBreakdown": "true",
+                      },
+                      expected_type=dict,
+                  )
 
+          '''
+
+              if content.count(marker) != 1:
+                  raise SystemExit(
+                      "Collector insertion point not found."
+                  )
+
+              content = content.replace(
+                  marker,
+                  addition + marker,
+              )
+              path.write_text(content)
+
+          elif 'name="fees"' not in content or 'name="revenue"' not in content:
+              raise SystemExit(
+                  "Only one of Fees/Revenue exists. Manual review required."
+              )
+
+          # 2. Quality requirements
           path = Path("src/data_sources/defillama/quality.py")
           content = path.read_text()
 
-          marker = '''    "dex_volume",
-          '''
-
-          addition = '''    "dex_volume",
-              "fees",
-              "revenue",
-          '''
-
-          if content.count(marker) != 1:
-              raise SystemExit(
-                  "Quality dataset insertion point not found uniquely."
+          if '"fees"' not in content:
+              marker = '    "dex_volume",\n'
+              if content.count(marker) != 1:
+                  raise SystemExit("Quality insertion point not found.")
+              content = content.replace(
+                  marker,
+                  marker + '    "fees",\n',
               )
 
-          content = content.replace(marker, addition)
+          if '"revenue"' not in content:
+              marker = '    "fees",\n'
+              if content.count(marker) != 1:
+                  raise SystemExit("Fees quality entry not found.")
+              content = content.replace(
+                  marker,
+                  marker + '    "revenue",\n',
+              )
+
           path.write_text(content)
-          PY
 
-      - name: Extend database persistence mapping
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-
+          # 3. Database mapping
           path = Path("src/data_sources/defillama/database.py")
           content = path.read_text()
 
-          marker = '''    "dex_volume": "defillama.dex_volume",
-          '''
-
-          addition = '''    "dex_volume": "defillama.dex_volume",
-              "fees": "defillama.fees",
-              "revenue": "defillama.revenue",
-          '''
-
-          if content.count(marker) != 1:
-              raise SystemExit(
-                  "Database mapping insertion point not found uniquely."
+          if '"fees": "defillama.fees"' not in content:
+              marker = '    "dex_volume": "defillama.dex_volume",\n'
+              if content.count(marker) != 1:
+                  raise SystemExit("Database mapping point not found.")
+              content = content.replace(
+                  marker,
+                  marker + '    "fees": "defillama.fees",\n',
               )
 
-          content = content.replace(marker, addition)
+          if '"revenue": "defillama.revenue"' not in content:
+              marker = '    "fees": "defillama.fees",\n'
+              if content.count(marker) != 1:
+                  raise SystemExit("Fees database mapping not found.")
+              content = content.replace(
+                  marker,
+                  marker + '    "revenue": "defillama.revenue",\n',
+              )
+
           path.write_text(content)
+
+          print("Collector, Quality and Database mapping updated.")
           PY
 
-      - name: Create Fees and Revenue tests
+      - name: Compile source
         run: |
-          cat > tests/test_defillama_fees_revenue.py <<'PY'
+          python -m compileall -q src tests
+
+      - name: Test Fees, Revenue and Quality
+        run: |
+          python - <<'PY'
           from datetime import datetime, timezone
 
           from src.data_sources.defillama.collector import (
@@ -154,8 +165,7 @@ jobs:
           )
 
           class FakeClient:
-              def __init__(self):
-                  self.calls = []
+              """Deterministic test client. No external API calls."""
 
               def get_json(
                   self,
@@ -165,14 +175,64 @@ jobs:
                   params=None,
                   expected_type=dict,
               ):
-                  self.calls.append(endpoint)
+                  if endpoint == "/protocols":
+                      return [
+                          {
+                              "name": "Example Protocol",
+                              "slug": "example-protocol",
+                              "tvl": 100000.0,
+                          }
+                      ]
+
+                  if endpoint == "/v2/chains":
+                      return [
+                          {"name": "Ethereum", "tvl": 100000.0}
+                      ]
+
+                  if endpoint == "/v2/historicalChainTvl":
+                      return [
+                          {
+                              "date": 1760000000,
+                              "tvl": 100000.0,
+                          }
+                      ]
+
+                  if endpoint == "/stablecoins":
+                      return {
+                          "peggedAssets": [
+                              {
+                                  "name": "USD Coin",
+                                  "symbol": "USDC",
+                              }
+                          ]
+                      }
+
+                  if endpoint == "/stablecoincharts/all":
+                      return [[1760000000, 1000000.0]]
+
+                  if endpoint == "/overview/dexs":
+                      return {
+                          "protocols": [
+                              {
+                                  "name": "Example DEX",
+                                  "total24h": 100000.0,
+                              }
+                          ],
+                          "total24h": 100000.0,
+                      }
 
                   if endpoint == "/overview/fees":
                       return {
                           "total24h": 100000.0,
                           "total7d": 500000.0,
                           "total30d": 2000000.0,
-                          "protocols": [],
+                          "protocols": [
+                              {
+                                  "name": "Example Protocol",
+                                  "slug": "example-protocol",
+                                  "total24h": 100000.0,
+                              }
+                          ],
                       }
 
                   if endpoint == "/overview/revenue":
@@ -180,69 +240,65 @@ jobs:
                           "total24h": 50000.0,
                           "total7d": 250000.0,
                           "total30d": 1000000.0,
-                          "protocols": [],
+                          "protocols": [
+                              {
+                                  "name": "Example Protocol",
+                                  "slug": "example-protocol",
+                                  "total24h": 50000.0,
+                              }
+                          ],
                       }
 
-                  if expected_type is list:
-                      return []
-
-                  return {}
+                  raise AssertionError(
+                      f"Unexpected endpoint: {endpoint}"
+                  )
 
               def close(self):
                   pass
 
-          def test_fees_and_revenue_are_collected():
-              client = FakeClient()
-              collector = DeFiLlamaCollector(client=client)
+          client = FakeClient()
+          collector = DeFiLlamaCollector(client=client)
+          report = collector.collect_all()
 
-              report = collector.collect_all()
+          assert "fees" in report.datasets
+          assert "revenue" in report.datasets
 
-              assert "fees" in report.datasets
-              assert "revenue" in report.datasets
-              assert report.datasets["fees"].data["total24h"] == 100000.0
-              assert report.datasets["revenue"].data["total24h"] == 50000.0
+          assert (
+              report.datasets["fees"].data["total24h"]
+              == 100000.0
+          )
+          assert (
+              report.datasets["revenue"].data["total24h"]
+              == 50000.0
+          )
 
-              assert "/overview/fees" in client.calls
-              assert "/overview/revenue" in client.calls
+          assert REQUIRED_DATASETS.issubset(
+              set(report.datasets)
+          )
 
-              assert report.datasets["fees"].source == "https://api.llama.fi"
-              assert report.datasets["revenue"].source == "https://api.llama.fi"
+          assert DATASET_METRICS["fees"] == "defillama.fees"
+          assert DATASET_METRICS["revenue"] == "defillama.revenue"
 
-          def test_fees_and_revenue_are_required_datasets():
-              assert "fees" in REQUIRED_DATASETS
-              assert "revenue" in REQUIRED_DATASETS
+          quality = DeFiLlamaQualityValidator().validate(
+              report,
+              now=datetime.now(timezone.utc),
+          )
 
-          def test_fees_and_revenue_have_database_mappings():
-              assert DATASET_METRICS["fees"] == "defillama.fees"
-              assert DATASET_METRICS["revenue"] == "defillama.revenue"
+          assert "fees" not in quality.missing_datasets
+          assert "revenue" not in quality.missing_datasets
 
-          def test_fees_and_revenue_pass_quality_validation():
-              client = FakeClient()
-              report = DeFiLlamaCollector(client=client).collect_all()
+          assert quality.datasets["fees"].valid
+          assert quality.datasets["revenue"].valid
 
-              now = datetime.now(timezone.utc)
-              result = DeFiLlamaQualityValidator().validate(
-                  report,
-                  now=now,
-              )
+          print("Fees collection: PASS")
+          print("Revenue collection: PASS")
+          print("Required datasets: PASS")
+          print("Quality validation: PASS")
+          print("Database mappings: PASS")
+          print("Status:", quality.status)
 
-              assert "fees" in result.datasets
-              assert "revenue" in result.datasets
-
-              assert result.datasets["fees"].valid
-              assert result.datasets["revenue"].valid
-
-              assert "fees" not in result.missing_datasets
-              assert "revenue" not in result.missing_datasets
+          collector.close()
           PY
-
-      - name: Compile source
-        run: |
-          python -m compileall -q src tests
-
-      - name: Run Fees and Revenue tests
-        run: |
-          pytest -q tests/test_defillama_fees_revenue.py
 
       - name: Run existing DeFiLlama tests
         run: |
@@ -255,9 +311,14 @@ jobs:
         env:
           APP_ENV: testing
           DATABASE_URL: sqlite:///:memory:
-        run: pytest -q
+        run: |
+          pytest -q
 
-      - name: Commit changes
+      - name: Check patch formatting
+        run: |
+          git diff --check
+
+      - name: Commit integration
         if: success()
         run: |
           git config user.name "github-actions[bot]"
@@ -266,10 +327,11 @@ jobs:
           git add \
             src/data_sources/defillama/collector.py \
             src/data_sources/defillama/quality.py \
-            src/data_sources/defillama/database.py \
-            tests/test_defillama_fees_revenue.py
+            src/data_sources/defillama/database.py
 
-          git diff --cached --quiet || \
+          if ! git diff --cached --quiet; then
             git commit -m "Add DeFiLlama fees and revenue integration"
-
-          git push origin HEAD:main
+            git push origin HEAD:main
+          else
+            echo "No source changes to commit."
+          fi

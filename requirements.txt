@@ -1,25 +1,17 @@
+# Crypto Market Intelligence - Production Dependencies
+# Supported Python: 3.11+
 
-# Core
 streamlit>=1.40,<2.0
 python-dotenv>=1.0,<2.0
 
-# Data Analysis
 pandas>=2.2,<4.0
 numpy>=1.26,<3.0
 plotly>=5.24,<7.0
 
-# HTTP and API
 httpx>=0.27,<1.0
-tenacity>=9.0,<10.0
+tenacity>=8.2,<10.0
+pydantic>=2.8,<3.0
 
-# Data Validation
-pydantic>=2.9,<3.0
-
-# Database
 SQLAlchemy>=2.0,<3.0
 psycopg[binary]>=3.2,<4.0
 alembic>=1.14,<2.0
-
-# Testing
-pytest>=8.3,<10.0
-pytest-cov>=6.0,<8.0

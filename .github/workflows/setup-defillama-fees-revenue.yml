@@ -1,0 +1,275 @@
+
+name: Setup DeFiLlama Fees and Revenue Integration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  integrate:
+    name: Fees and Revenue Integration
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure Git SHA-256
+        run: git config --global init.defaultObjectFormat sha256
+
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Verify existing files
+        run: |
+          test -f src/data_sources/defillama/collector.py
+          test -f src/data_sources/defillama/quality.py
+          test -f src/data_sources/defillama/database.py
+          test -f tests/test_defillama_collector.py
+          test -f tests/test_defillama_quality.py
+
+      - name: Extend DeFiLlama collector
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          path = Path("src/data_sources/defillama/collector.py")
+          content = path.read_text()
+
+          marker = '''        report.finished_at = datetime.now(timezone.utc)
+
+          return report
+          '''
+
+          addition = '''        self._collect(
+              report,
+              name="fees",
+              endpoint="/overview/fees",
+              params={
+                  "excludeTotalDataChart": "true",
+                  "excludeTotalDataChartBreakdown": "true",
+              },
+              expected_type=dict,
+          )
+
+          self._collect(
+              report,
+              name="revenue",
+              endpoint="/overview/revenue",
+              params={
+                  "excludeTotalDataChart": "true",
+                  "excludeTotalDataChartBreakdown": "true",
+              },
+              expected_type=dict,
+          )
+
+          report.finished_at = datetime.now(timezone.utc)
+
+          return report
+          '''
+
+          if content.count(marker) != 1:
+              raise SystemExit(
+                  "Collector insertion point not found uniquely."
+              )
+
+          content = content.replace(marker, addition)
+          path.write_text(content)
+          PY
+
+      - name: Extend quality requirements
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          path = Path("src/data_sources/defillama/quality.py")
+          content = path.read_text()
+
+          marker = '''    "dex_volume",
+          '''
+
+          addition = '''    "dex_volume",
+              "fees",
+              "revenue",
+          '''
+
+          if content.count(marker) != 1:
+              raise SystemExit(
+                  "Quality dataset insertion point not found uniquely."
+              )
+
+          content = content.replace(marker, addition)
+          path.write_text(content)
+          PY
+
+      - name: Extend database persistence mapping
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          path = Path("src/data_sources/defillama/database.py")
+          content = path.read_text()
+
+          marker = '''    "dex_volume": "defillama.dex_volume",
+          '''
+
+          addition = '''    "dex_volume": "defillama.dex_volume",
+              "fees": "defillama.fees",
+              "revenue": "defillama.revenue",
+          '''
+
+          if content.count(marker) != 1:
+              raise SystemExit(
+                  "Database mapping insertion point not found uniquely."
+              )
+
+          content = content.replace(marker, addition)
+          path.write_text(content)
+          PY
+
+      - name: Create Fees and Revenue tests
+        run: |
+          cat > tests/test_defillama_fees_revenue.py <<'PY'
+          from datetime import datetime, timezone
+
+          from src.data_sources.defillama.collector import (
+              DeFiLlamaCollector,
+          )
+          from src.data_sources.defillama.database import DATASET_METRICS
+          from src.data_sources.defillama.quality import (
+              DeFiLlamaQualityValidator,
+              REQUIRED_DATASETS,
+          )
+
+          class FakeClient:
+              def __init__(self):
+                  self.calls = []
+
+              def get_json(
+                  self,
+                  endpoint,
+                  *,
+                  stablecoin=False,
+                  params=None,
+                  expected_type=dict,
+              ):
+                  self.calls.append(endpoint)
+
+                  if endpoint == "/overview/fees":
+                      return {
+                          "total24h": 100000.0,
+                          "total7d": 500000.0,
+                          "total30d": 2000000.0,
+                          "protocols": [],
+                      }
+
+                  if endpoint == "/overview/revenue":
+                      return {
+                          "total24h": 50000.0,
+                          "total7d": 250000.0,
+                          "total30d": 1000000.0,
+                          "protocols": [],
+                      }
+
+                  if expected_type is list:
+                      return []
+
+                  return {}
+
+              def close(self):
+                  pass
+
+          def test_fees_and_revenue_are_collected():
+              client = FakeClient()
+              collector = DeFiLlamaCollector(client=client)
+
+              report = collector.collect_all()
+
+              assert "fees" in report.datasets
+              assert "revenue" in report.datasets
+              assert report.datasets["fees"].data["total24h"] == 100000.0
+              assert report.datasets["revenue"].data["total24h"] == 50000.0
+
+              assert "/overview/fees" in client.calls
+              assert "/overview/revenue" in client.calls
+
+              assert report.datasets["fees"].source == "https://api.llama.fi"
+              assert report.datasets["revenue"].source == "https://api.llama.fi"
+
+          def test_fees_and_revenue_are_required_datasets():
+              assert "fees" in REQUIRED_DATASETS
+              assert "revenue" in REQUIRED_DATASETS
+
+          def test_fees_and_revenue_have_database_mappings():
+              assert DATASET_METRICS["fees"] == "defillama.fees"
+              assert DATASET_METRICS["revenue"] == "defillama.revenue"
+
+          def test_fees_and_revenue_pass_quality_validation():
+              client = FakeClient()
+              report = DeFiLlamaCollector(client=client).collect_all()
+
+              now = datetime.now(timezone.utc)
+              result = DeFiLlamaQualityValidator().validate(
+                  report,
+                  now=now,
+              )
+
+              assert "fees" in result.datasets
+              assert "revenue" in result.datasets
+
+              assert result.datasets["fees"].valid
+              assert result.datasets["revenue"].valid
+
+              assert "fees" not in result.missing_datasets
+              assert "revenue" not in result.missing_datasets
+          PY
+
+      - name: Compile source
+        run: |
+          python -m compileall -q src tests
+
+      - name: Run Fees and Revenue tests
+        run: |
+          pytest -q tests/test_defillama_fees_revenue.py
+
+      - name: Run existing DeFiLlama tests
+        run: |
+          pytest -q \
+            tests/test_defillama_collector.py \
+            tests/test_defillama_quality.py \
+            tests/test_defillama_database.py
+
+      - name: Run complete test suite
+        env:
+          APP_ENV: testing
+          DATABASE_URL: sqlite:///:memory:
+        run: pytest -q
+
+      - name: Commit changes
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add \
+            src/data_sources/defillama/collector.py \
+            src/data_sources/defillama/quality.py \
+            src/data_sources/defillama/database.py \
+            tests/test_defillama_fees_revenue.py
+
+          git diff --cached --quiet || \
+            git commit -m "Add DeFiLlama fees and revenue integration"
+
+          git push origin HEAD:main

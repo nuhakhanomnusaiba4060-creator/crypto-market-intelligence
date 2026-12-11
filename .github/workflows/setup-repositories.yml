@@ -1,0 +1,874 @@
+
+name: Setup Database Repository Layer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  repository-layer:
+    name: Build and Test Repository Layer
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Configure Git SHA-256
+        run: |
+          git config --global init.defaultObjectFormat sha256
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set Up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Create Repository Layer
+        run: |
+          set -euo pipefail
+
+          mkdir -p src/database/repositories
+
+          cat > src/database/repositories/base.py <<'PY'
+          """Generic SQLAlchemy repository operations."""
+
+          from __future__ import annotations
+
+          from typing import Any, Generic, TypeVar
+
+          from sqlalchemy import func, select
+          from sqlalchemy.orm import Session
+
+          from src.database.base import Base
+
+          ModelType = TypeVar("ModelType", bound=Base)
+
+
+          class BaseRepository(Generic[ModelType]):
+              """Common CRUD operations for SQLAlchemy models.
+
+              The repository never commits transactions automatically.
+              Transaction ownership remains with the calling service.
+              """
+
+              def __init__(
+                  self,
+                  session: Session,
+                  model: type[ModelType],
+              ) -> None:
+                  self.session = session
+                  self.model = model
+
+              def create(self, **values: Any) -> ModelType:
+                  """Add a new record and flush it to obtain generated fields."""
+
+                  record = self.model(**values)
+                  self.session.add(record)
+                  self.session.flush()
+                  return record
+
+              def get_by_id(self, record_id: int) -> ModelType | None:
+                  """Find a record by primary key."""
+
+                  return self.session.get(self.model, record_id)
+
+              def get_one_by(self, **filters: Any) -> ModelType | None:
+                  """Find the first record matching exact field values."""
+
+                  statement = select(self.model)
+
+                  for field, value in filters.items():
+                      if not hasattr(self.model, field):
+                          raise ValueError(f"Unknown model field: {field}")
+
+                      statement = statement.where(
+                          getattr(self.model, field) == value
+                      )
+
+                  return self.session.scalars(statement.limit(1)).first()
+
+              def list_records(
+                  self,
+                  *,
+                  offset: int = 0,
+                  limit: int = 100,
+                  order_by: str = "id",
+                  descending: bool = False,
+                  **filters: Any,
+              ) -> list[ModelType]:
+                  """Return a paginated list with optional exact filters."""
+
+                  if offset < 0:
+                      raise ValueError("offset cannot be negative.")
+
+                  if limit < 1 or limit > 1000:
+                      raise ValueError("limit must be between 1 and 1000.")
+
+                  if not hasattr(self.model, order_by):
+                      raise ValueError(f"Unknown order field: {order_by}")
+
+                  statement = select(self.model)
+
+                  for field, value in filters.items():
+                      if not hasattr(self.model, field):
+                          raise ValueError(f"Unknown model field: {field}")
+
+                      statement = statement.where(
+                          getattr(self.model, field) == value
+                      )
+
+                  sort_column = getattr(self.model, order_by)
+
+                  statement = statement.order_by(
+                      sort_column.desc() if descending else sort_column.asc()
+                  )
+                  statement = statement.offset(offset).limit(limit)
+
+                  return list(self.session.scalars(statement).all())
+
+              def count(self, **filters: Any) -> int:
+                  """Count records matching optional exact filters."""
+
+                  statement = select(func.count()).select_from(self.model)
+
+                  for field, value in filters.items():
+                      if not hasattr(self.model, field):
+                          raise ValueError(f"Unknown model field: {field}")
+
+                      statement = statement.where(
+                          getattr(self.model, field) == value
+                      )
+
+                  return int(self.session.scalar(statement) or 0)
+
+              def update(
+                  self,
+                  record: ModelType,
+                  **values: Any,
+              ) -> ModelType:
+                  """Update an existing model instance."""
+
+                  for field, value in values.items():
+                      if not hasattr(self.model, field):
+                          raise ValueError(f"Unknown model field: {field}")
+
+                      if field == "id":
+                          raise ValueError("Primary key updates are not allowed.")
+
+                      setattr(record, field, value)
+
+                  self.session.flush()
+                  return record
+
+              def delete(self, record: ModelType) -> None:
+                  """Delete a record and flush the change."""
+
+                  self.session.delete(record)
+                  self.session.flush()
+          PY
+
+          cat > src/database/repositories/assets.py <<'PY'
+          """Repository for cryptocurrency and tracked assets."""
+
+          from sqlalchemy.orm import Session
+
+          from src.database.models import Asset
+          from src.database.repositories.base import BaseRepository
+
+
+          class AssetRepository(BaseRepository[Asset]):
+              def __init__(self, session: Session) -> None:
+                  super().__init__(session, Asset)
+
+              def get_by_symbol(self, symbol: str) -> Asset | None:
+                  return self.get_one_by(symbol=symbol.upper())
+
+              def list_active(
+                  self,
+                  *,
+                  offset: int = 0,
+                  limit: int = 100,
+              ) -> list[Asset]:
+                  return self.list_records(
+                      offset=offset,
+                      limit=limit,
+                      is_active=True,
+                      order_by="symbol",
+                  )
+          PY
+
+          cat > src/database/repositories/data_sources.py <<'PY'
+          """Repository for external data providers."""
+
+          from sqlalchemy.orm import Session
+
+          from src.database.models import DataSource
+          from src.database.repositories.base import BaseRepository
+
+
+          class DataSourceRepository(BaseRepository[DataSource]):
+              def __init__(self, session: Session) -> None:
+                  super().__init__(session, DataSource)
+
+              def get_by_key(self, source_key: str) -> DataSource | None:
+                  return self.get_one_by(source_key=source_key)
+
+              def list_active(self, *, limit: int = 100) -> list[DataSource]:
+                  return self.list_records(
+                      limit=limit,
+                      is_active=True,
+                      order_by="name",
+                  )
+          PY
+
+          cat > src/database/repositories/market_data.py <<'PY'
+          """Repository for historical OHLCV market data."""
+
+          from datetime import datetime
+
+          from sqlalchemy import select
+          from sqlalchemy.orm import Session
+
+          from src.database.models import MarketData
+          from src.database.repositories.base import BaseRepository
+
+
+          class MarketDataRepository(BaseRepository[MarketData]):
+              def __init__(self, session: Session) -> None:
+                  super().__init__(session, MarketData)
+
+              def get_candles(
+                  self,
+                  asset_id: int,
+                  timeframe: str,
+                  *,
+                  start: datetime | None = None,
+                  end: datetime | None = None,
+                  offset: int = 0,
+                  limit: int = 500,
+              ) -> list[MarketData]:
+                  if offset < 0:
+                      raise ValueError("offset cannot be negative.")
+
+                  if limit < 1 or limit > 1000:
+                      raise ValueError("limit must be between 1 and 1000.")
+
+                  statement = select(MarketData).where(
+                      MarketData.asset_id == asset_id,
+                      MarketData.timeframe == timeframe,
+                  )
+
+                  if start is not None:
+                      statement = statement.where(
+                          MarketData.candle_open_time >= start
+                      )
+
+                  if end is not None:
+                      statement = statement.where(
+                          MarketData.candle_open_time <= end
+                      )
+
+                  statement = (
+                      statement
+                      .order_by(MarketData.candle_open_time.desc())
+                      .offset(offset)
+                      .limit(limit)
+                  )
+
+                  return list(self.session.scalars(statement).all())
+
+              def save_candle(self, **values) -> MarketData:
+                  """Insert or update a candle using its natural unique key."""
+
+                  key_fields = (
+                      "asset_id",
+                      "timeframe",
+                      "candle_open_time",
+                  )
+
+                  missing = [
+                      field for field in key_fields
+                      if field not in values
+                  ]
+
+                  if missing:
+                      raise ValueError(
+                          f"Missing candle key fields: {missing}"
+                      )
+
+                  existing = self.get_one_by(
+                      **{field: values[field] for field in key_fields}
+                  )
+
+                  if existing is not None:
+                      return self.update(existing, **values)
+
+                  return self.create(**values)
+          PY
+
+          cat > src/database/repositories/news.py <<'PY'
+          """Repository for news articles."""
+
+          from datetime import datetime
+
+          from sqlalchemy import select
+          from sqlalchemy.orm import Session
+
+          from src.database.models import News
+          from src.database.repositories.base import BaseRepository
+
+
+          class NewsRepository(BaseRepository[News]):
+              def __init__(self, session: Session) -> None:
+                  super().__init__(session, News)
+
+              def get_by_external_id(
+                  self,
+                  external_id: str,
+              ) -> News | None:
+                  return self.get_one_by(external_id=external_id)
+
+              def save_news(self, **values) -> News:
+                  """Update an existing article or insert a new one.
+
+                  Articles without an external ID are inserted separately.
+                  """
+
+                  external_id = values.get("external_id")
+
+                  if external_id is not None:
+                      existing = self.get_by_external_id(external_id)
+
+                      if existing is not None:
+                          return self.update(existing, **values)
+
+                  return self.create(**values)
+
+              def list_published(
+                  self,
+                  *,
+                  start: datetime | None = None,
+                  end: datetime | None = None,
+                  offset: int = 0,
+                  limit: int = 100,
+              ) -> list[News]:
+                  if offset < 0:
+                      raise ValueError("offset cannot be negative.")
+
+                  if limit < 1 or limit > 1000:
+                      raise ValueError("limit must be between 1 and 1000.")
+
+                  statement = select(News)
+
+                  if start is not None:
+                      statement = statement.where(
+                          News.published_at >= start
+                      )
+
+                  if end is not None:
+                      statement = statement.where(
+                          News.published_at <= end
+                      )
+
+                  statement = (
+                      statement
+                      .order_by(News.published_at.desc())
+                      .offset(offset)
+                      .limit(limit)
+                  )
+
+                  return list(self.session.scalars(statement).all())
+          PY
+
+          cat > src/database/repositories/onchain.py <<'PY'
+          """Repository for historical on-chain metrics."""
+
+          from datetime import datetime
+
+          from sqlalchemy import select
+          from sqlalchemy.orm import Session
+
+          from src.database.models import OnChainMetric
+          from src.database.repositories.base import BaseRepository
+
+
+          class OnChainMetricRepository(BaseRepository[OnChainMetric]):
+              def __init__(self, session: Session) -> None:
+                  super().__init__(session, OnChainMetric)
+
+              def save_metric(self, **values) -> OnChainMetric:
+                  """Insert or update a metric using its natural unique key."""
+
+                  key_fields = (
+                      "asset_id",
+                      "metric_name",
+                      "observed_at",
+                  )
+
+                  missing = [
+                      field for field in key_fields
+                      if field not in values
+                  ]
+
+                  if missing:
+                      raise ValueError(
+                          f"Missing metric key fields: {missing}"
+                      )
+
+                  statement = select(OnChainMetric).where(
+                      OnChainMetric.metric_name == values["metric_name"],
+                      OnChainMetric.observed_at == values["observed_at"],
+                  )
+
+                  asset_id = values["asset_id"]
+
+                  if asset_id is None:
+                      statement = statement.where(
+                          OnChainMetric.asset_id.is_(None)
+                      )
+                  else:
+                      statement = statement.where(
+                          OnChainMetric.asset_id == asset_id
+                      )
+
+                  existing = self.session.scalars(statement.limit(1)).first()
+
+                  if existing is not None:
+                      return self.update(existing, **values)
+
+                  return self.create(**values)
+
+              def get_metric_history(
+                  self,
+                  metric_name: str,
+                  *,
+                  asset_id: int | None = None,
+                  start: datetime | None = None,
+                  end: datetime | None = None,
+                  limit: int = 500,
+              ) -> list[OnChainMetric]:
+                  if limit < 1 or limit > 1000:
+                      raise ValueError("limit must be between 1 and 1000.")
+
+                  statement = select(OnChainMetric).where(
+                      OnChainMetric.metric_name == metric_name
+                  )
+
+                  if asset_id is not None:
+                      statement = statement.where(
+                          OnChainMetric.asset_id == asset_id
+                      )
+
+                  if start is not None:
+                      statement = statement.where(
+                          OnChainMetric.observed_at >= start
+                      )
+
+                  if end is not None:
+                      statement = statement.where(
+                          OnChainMetric.observed_at <= end
+                      )
+
+                  statement = (
+                      statement
+                      .order_by(OnChainMetric.observed_at.desc())
+                      .limit(limit)
+                  )
+
+                  return list(self.session.scalars(statement).all())
+          PY
+
+          cat > src/database/repositories/macro.py <<'PY'
+          """Repository for macroeconomic and financial indicators."""
+
+          from datetime import datetime
+
+          from sqlalchemy import select
+          from sqlalchemy.orm import Session
+
+          from src.database.models import MacroData
+          from src.database.repositories.base import BaseRepository
+
+
+          class MacroDataRepository(BaseRepository[MacroData]):
+              def __init__(self, session: Session) -> None:
+                  super().__init__(session, MacroData)
+
+              def save_observation(self, **values) -> MacroData:
+                  """Insert or update an indicator observation."""
+
+                  key_fields = ("indicator", "observed_at")
+
+                  missing = [
+                      field for field in key_fields
+                      if field not in values
+                  ]
+
+                  if missing:
+                      raise ValueError(
+                          f"Missing macro key fields: {missing}"
+                      )
+
+                  existing = self.get_one_by(
+                      indicator=values["indicator"],
+                      observed_at=values["observed_at"],
+                  )
+
+                  if existing is not None:
+                      return self.update(existing, **values)
+
+                  return self.create(**values)
+
+              def get_history(
+                  self,
+                  indicator: str,
+                  *,
+                  start: datetime | None = None,
+                  end: datetime | None = None,
+                  limit: int = 500,
+              ) -> list[MacroData]:
+                  if limit < 1 or limit > 1000:
+                      raise ValueError("limit must be between 1 and 1000.")
+
+                  statement = select(MacroData).where(
+                      MacroData.indicator == indicator
+                  )
+
+                  if start is not None:
+                      statement = statement.where(
+                          MacroData.observed_at >= start
+                      )
+
+                  if end is not None:
+                      statement = statement.where(
+                          MacroData.observed_at <= end
+                      )
+
+                  statement = (
+                      statement
+                      .order_by(MacroData.observed_at.desc())
+                      .limit(limit)
+                  )
+
+                  return list(self.session.scalars(statement).all())
+          PY
+
+          cat > src/database/repositories/__init__.py <<'PY'
+          """Public repository interfaces."""
+
+          from src.database.repositories.assets import AssetRepository
+          from src.database.repositories.data_sources import DataSourceRepository
+          from src.database.repositories.market_data import MarketDataRepository
+          from src.database.repositories.news import NewsRepository
+          from src.database.repositories.onchain import OnChainMetricRepository
+          from src.database.repositories.macro import MacroDataRepository
+
+          __all__ = [
+              "AssetRepository",
+              "DataSourceRepository",
+              "MarketDataRepository",
+              "NewsRepository",
+              "OnChainMetricRepository",
+              "MacroDataRepository",
+          ]
+          PY
+
+      - name: Create Repository Tests
+        run: |
+          cat > tests/test_repositories.py <<'PY'
+          """Tests for database repositories."""
+
+          from datetime import datetime, timedelta, timezone
+
+          import pytest
+
+          from sqlalchemy import create_engine
+          from sqlalchemy.orm import Session
+
+          from src.database import Base
+          from src.database.repositories import (
+              AssetRepository,
+              DataSourceRepository,
+              MacroDataRepository,
+              MarketDataRepository,
+              NewsRepository,
+              OnChainMetricRepository,
+          )
+
+
+          @pytest.fixture
+          def session():
+              engine = create_engine("sqlite:///:memory:")
+              Base.metadata.create_all(engine)
+
+              with Session(engine) as db:
+                  yield db
+                  db.rollback()
+
+              Base.metadata.drop_all(engine)
+              engine.dispose()
+
+
+          def test_asset_crud_and_symbol_lookup(session):
+              repo = AssetRepository(session)
+
+              asset = repo.create(symbol="BTC", name="Bitcoin")
+
+              assert repo.get_by_id(asset.id).symbol == "BTC"
+              assert repo.get_by_symbol("btc").name == "Bitcoin"
+
+              repo.update(asset, name="Bitcoin Updated")
+              assert repo.get_by_symbol("BTC").name == "Bitcoin Updated"
+
+              repo.delete(asset)
+              assert repo.get_by_symbol("BTC") is None
+
+
+          def test_asset_pagination_and_count(session):
+              repo = AssetRepository(session)
+
+              repo.create(symbol="BTC", name="Bitcoin")
+              repo.create(symbol="ETH", name="Ethereum")
+              repo.create(symbol="SOL", name="Solana")
+
+              assert repo.count() == 3
+              assert len(repo.list_records(offset=0, limit=2)) == 2
+              assert len(repo.list_records(offset=2, limit=2)) == 1
+
+
+          def test_asset_active_filter(session):
+              repo = AssetRepository(session)
+
+              repo.create(symbol="BTC", name="Bitcoin", is_active=True)
+              repo.create(symbol="OLD", name="Old Asset", is_active=False)
+
+              assert len(repo.list_active()) == 1
+
+
+          def test_invalid_pagination_is_rejected(session):
+              repo = AssetRepository(session)
+
+              with pytest.raises(ValueError):
+                  repo.list_records(offset=-1)
+
+              with pytest.raises(ValueError):
+                  repo.list_records(limit=1001)
+
+
+          def test_unknown_filter_is_rejected(session):
+              repo = AssetRepository(session)
+
+              with pytest.raises(ValueError):
+                  repo.list_records(unknown_column="value")
+
+
+          def test_data_source_lookup(session):
+              repo = DataSourceRepository(session)
+
+              repo.create(
+                  source_key="defillama",
+                  name="DeFiLlama",
+                  source_type="api",
+              )
+
+              assert repo.get_by_key("defillama").name == "DeFiLlama"
+
+
+          def test_market_candle_upsert(session):
+              repo = MarketDataRepository(session)
+              asset = AssetRepository(session).create(
+                  symbol="BTC",
+                  name="Bitcoin",
+              )
+              timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+              first = repo.save_candle(
+                  asset_id=asset.id,
+                  timeframe="1h",
+                  candle_open_time=timestamp,
+                  open_price=100,
+                  high_price=110,
+                  low_price=95,
+                  close_price=105,
+                  volume=1000,
+              )
+
+              second = repo.save_candle(
+                  asset_id=asset.id,
+                  timeframe="1h",
+                  candle_open_time=timestamp,
+                  open_price=100,
+                  high_price=115,
+                  low_price=95,
+                  close_price=112,
+                  volume=1200,
+              )
+
+              assert first.id == second.id
+              assert repo.count() == 1
+              assert float(second.close_price) == 112
+
+
+          def test_market_time_range_query(session):
+              repo = MarketDataRepository(session)
+              asset = AssetRepository(session).create(
+                  symbol="ETH",
+                  name="Ethereum",
+              )
+
+              start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+              for day in range(3):
+                  repo.create(
+                      asset_id=asset.id,
+                      timeframe="1d",
+                      candle_open_time=start + timedelta(days=day),
+                      open_price=100,
+                      high_price=110,
+                      low_price=95,
+                      close_price=105,
+                      volume=1000,
+                  )
+
+              results = repo.get_candles(
+                  asset.id,
+                  "1d",
+                  start=start,
+                  end=start + timedelta(days=1),
+              )
+
+              assert len(results) == 2
+
+
+          def test_news_upsert_by_external_id(session):
+              repo = NewsRepository(session)
+
+              first = repo.save_news(
+                  external_id="news-001",
+                  title="Original headline",
+                  category="market",
+              )
+
+              second = repo.save_news(
+                  external_id="news-001",
+                  title="Updated headline",
+                  category="market",
+              )
+
+              assert first.id == second.id
+              assert repo.count() == 1
+              assert second.title == "Updated headline"
+
+
+          def test_news_without_external_id_is_not_deduplicated(session):
+              repo = NewsRepository(session)
+
+              repo.save_news(title="Article A", category="market")
+              repo.save_news(title="Article B", category="market")
+
+              assert repo.count() == 2
+
+
+          def test_onchain_metric_upsert(session):
+              repo = OnChainMetricRepository(session)
+              timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+              first = repo.save_metric(
+                  metric_name="active_addresses",
+                  metric_value=100,
+                  observed_at=timestamp,
+              )
+
+              second = repo.save_metric(
+                  metric_name="active_addresses",
+                  metric_value=150,
+                  observed_at=timestamp,
+              )
+
+              assert first.id == second.id
+              assert repo.count() == 1
+              assert float(second.metric_value) == 150
+
+
+          def test_macro_observation_upsert(session):
+              repo = MacroDataRepository(session)
+              timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+              first = repo.save_observation(
+                  indicator="DXY",
+                  value=102,
+                  observed_at=timestamp,
+              )
+
+              second = repo.save_observation(
+                  indicator="DXY",
+                  value=103,
+                  observed_at=timestamp,
+              )
+
+              assert first.id == second.id
+              assert repo.count() == 1
+              assert float(second.value) == 103
+
+
+          def test_time_range_history(session):
+              repo = MacroDataRepository(session)
+              start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+              for day in range(3):
+                  repo.create(
+                      indicator="DXY",
+                      value=100 + day,
+                      observed_at=start + timedelta(days=day),
+                  )
+
+              results = repo.get_history(
+                  "DXY",
+                  start=start,
+                  end=start + timedelta(days=1),
+              )
+
+              assert len(results) == 2
+          PY
+
+      - name: Validate Python Syntax
+        run: |
+          python -m compileall -q config src tests
+
+      - name: Run Repository Tests
+        run: |
+          python -m pytest tests/test_repositories.py -v
+
+      - name: Run Full Test Suite
+        run: |
+          python -m pytest -q
+
+      - name: Check Dependency Compatibility
+        run: |
+          python -m pip check
+
+      - name: Commit Repository Layer
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add src/database/repositories tests/test_repositories.py
+
+          if git diff --cached --quiet; then
+            echo "No repository changes to commit."
+          else
+            git commit -m "build: add database repository and data access layer"
+            git push origin HEAD:main
+          fi

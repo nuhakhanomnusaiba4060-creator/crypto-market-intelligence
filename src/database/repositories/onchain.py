@@ -14,9 +14,12 @@ class OnChainMetricRepository(BaseRepository[OnChainMetric]):
         super().__init__(session, OnChainMetric)
 
     def save_metric(self, **values) -> OnChainMetric:
-        """Insert or update an asset or network-level metric."""
+        """Insert or update a metric using its natural unique key.
 
-        # Network-level metrics do not require an asset_id.
+        asset_id is optional. None represents a network-level
+        metric that is not associated with a specific asset.
+        """
+
         values.setdefault("asset_id", None)
 
         key_fields = (
@@ -70,17 +73,15 @@ class OnChainMetricRepository(BaseRepository[OnChainMetric]):
         limit: int = 500,
     ) -> list[OnChainMetric]:
         if limit < 1 or limit > 1000:
-            raise ValueError("limit must be between 1 and 1000.")
+            raise ValueError(
+                "limit must be between 1 and 1000."
+            )
 
         statement = select(OnChainMetric).where(
             OnChainMetric.metric_name == metric_name
         )
 
-        if asset_id is None:
-            statement = statement.where(
-                OnChainMetric.asset_id.is_(None)
-            )
-        else:
+        if asset_id is not None:
             statement = statement.where(
                 OnChainMetric.asset_id == asset_id
             )

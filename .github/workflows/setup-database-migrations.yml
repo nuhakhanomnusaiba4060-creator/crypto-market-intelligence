@@ -1,0 +1,252 @@
+
+name: Setup Database Migrations
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  database-migrations:
+    name: Configure and Validate Alembic
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      DATABASE_URL: sqlite:///./migration_validation.db
+
+    steps:
+      - name: Configure Git SHA-256
+        run: |
+          git config --global init.defaultObjectFormat sha256
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set Up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Initialize Alembic
+        run: |
+          set -euo pipefail
+
+          if [ ! -f alembic.ini ]; then
+            python -m alembic init alembic
+          fi
+
+          mkdir -p alembic/versions
+
+      - name: Configure Alembic
+        run: |
+          cat > alembic.ini <<'EOF'
+          [alembic]
+          script_location = %(here)s/alembic
+          prepend_sys_path = .
+          sqlalchemy.url = sqlite:///./migration_validation.db
+          path_separator = os
+          EOF
+
+          cat > alembic/env.py <<'PY'
+          """Alembic migration environment."""
+
+          from __future__ import annotations
+
+          import os
+
+          from alembic import context
+          from sqlalchemy import engine_from_config, pool
+
+          from src.database import Base
+          import src.database.models  # noqa: F401
+
+
+          config = context.config
+
+          database_url = os.getenv("DATABASE_URL")
+
+          if database_url:
+              config.set_main_option(
+                  "sqlalchemy.url",
+                  database_url.replace("%", "%%"),
+              )
+
+          target_metadata = Base.metadata
+
+
+          def run_migrations_offline() -> None:
+              """Run migrations without creating a database connection."""
+
+              url = config.get_main_option("sqlalchemy.url")
+
+              context.configure(
+                  url=url,
+                  target_metadata=target_metadata,
+                  literal_binds=True,
+                  dialect_opts={"paramstyle": "named"},
+                  compare_type=True,
+              )
+
+              with context.begin_transaction():
+                  context.run_migrations()
+
+
+          def run_migrations_online() -> None:
+              """Run migrations using a live database connection."""
+
+              connectable = engine_from_config(
+                  config.get_section(config.config_ini_section) or {},
+                  prefix="sqlalchemy.",
+                  poolclass=pool.NullPool,
+              )
+
+              with connectable.connect() as connection:
+                  context.configure(
+                      connection=connection,
+                      target_metadata=target_metadata,
+                      compare_type=True,
+                  )
+
+                  with context.begin_transaction():
+                      context.run_migrations()
+
+              connectable.dispose()
+
+
+          if context.is_offline_mode():
+              run_migrations_offline()
+          else:
+              run_migrations_online()
+          PY
+
+      - name: Generate Initial Migration
+        run: |
+          set -euo pipefail
+
+          if ! find alembic/versions -maxdepth 1 -type f -name '*.py' ! -name '__init__.py' | grep -q .; then
+            python -m alembic revision --autogenerate -m "initial database schema"
+          else
+            echo "Existing migration detected; skipping initial generation."
+          fi
+
+      - name: Apply Database Migrations
+        run: |
+          python -m alembic upgrade head
+
+      - name: Validate Migration Against Models
+        run: |
+          python -m alembic check
+
+      - name: Test Database Schema
+        run: |
+          python - <<'PY'
+          from sqlalchemy import create_engine, inspect
+
+          engine = create_engine(
+              "sqlite:///./migration_validation.db"
+          )
+
+          expected_tables = {
+              "assets",
+              "data_sources",
+              "market_data",
+              "news",
+              "onchain_metrics",
+              "macro_data",
+              "alembic_version",
+          }
+
+          actual_tables = set(inspect(engine).get_table_names())
+
+          missing = expected_tables - actual_tables
+
+          if missing:
+              raise SystemExit(
+                  f"Missing database tables: {sorted(missing)}"
+              )
+
+          print("Migration schema validation: PASS")
+          print("Tables:", ", ".join(sorted(actual_tables)))
+
+          engine.dispose()
+          PY
+
+      - name: Test Migration Downgrade and Upgrade
+        run: |
+          python -m alembic downgrade base
+
+          python - <<'PY'
+          from sqlalchemy import create_engine, inspect
+
+          engine = create_engine(
+              "sqlite:///./migration_validation.db"
+          )
+
+          tables = set(inspect(engine).get_table_names())
+
+          if "assets" in tables:
+              raise SystemExit("Downgrade validation failed.")
+
+          print("Migration downgrade: PASS")
+          engine.dispose()
+          PY
+
+          python -m alembic upgrade head
+
+          python - <<'PY'
+          from sqlalchemy import create_engine, inspect
+
+          engine = create_engine(
+              "sqlite:///./migration_validation.db"
+          )
+
+          tables = set(inspect(engine).get_table_names())
+
+          expected = {
+              "assets",
+              "data_sources",
+              "market_data",
+              "news",
+              "onchain_metrics",
+              "macro_data",
+          }
+
+          if not expected.issubset(tables):
+              raise SystemExit("Upgrade validation failed.")
+
+          print("Migration re-upgrade: PASS")
+          engine.dispose()
+          PY
+
+      - name: Run Existing Test Suite
+        run: |
+          python -m pytest -q
+
+      - name: Check Dependencies
+        run: |
+          python -m pip check
+
+      - name: Commit Migration System
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add alembic.ini alembic
+
+          if git diff --cached --quiet; then
+            echo "No migration changes to commit."
+          else
+            git commit -m "build: add Alembic database migration system"
+            git push origin HEAD:main
+          fi

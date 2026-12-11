@@ -1,0 +1,372 @@
+
+name: Setup Database Foundation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  database-foundation:
+    name: Build and Test Database Foundation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Configure Git SHA-256
+        run: |
+          git config --global init.defaultObjectFormat sha256
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set Up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Create Database Package
+        run: |
+          set -euo pipefail
+
+          mkdir -p src/database tests
+
+          touch src/database/__init__.py
+
+          cat > src/database/base.py <<'PY'
+          """SQLAlchemy declarative base for application models."""
+
+          from sqlalchemy.orm import DeclarativeBase
+
+
+          class Base(DeclarativeBase):
+              """Base class for all database ORM models."""
+
+              pass
+          PY
+
+          cat > src/database/engine.py <<'PY'
+          """PostgreSQL engine configuration and lifecycle management."""
+
+          from __future__ import annotations
+
+          from functools import lru_cache
+
+          from sqlalchemy import create_engine
+          from sqlalchemy.engine import Engine
+
+          from config.settings import settings
+
+
+          class DatabaseConfigurationError(ValueError):
+              """Raised when database configuration is missing or invalid."""
+
+
+          def normalize_database_url(database_url: str) -> str:
+              """Normalize PostgreSQL URLs to use the installed Psycopg 3 driver."""
+
+              url = database_url.strip()
+
+              if not url:
+                  raise DatabaseConfigurationError(
+                      "DATABASE_URL is not configured."
+                  )
+
+              if url.startswith("postgres://"):
+                  return url.replace(
+                      "postgres://",
+                      "postgresql+psycopg://",
+                      1,
+                  )
+
+              if url.startswith("postgresql://"):
+                  return url.replace(
+                      "postgresql://",
+                      "postgresql+psycopg://",
+                      1,
+                  )
+
+              if url.startswith("postgresql+psycopg://"):
+                  return url
+
+              raise DatabaseConfigurationError(
+                  "Only PostgreSQL URLs using Psycopg 3 are supported."
+              )
+
+
+          def create_database_engine(
+              database_url: str | None = None,
+          ) -> Engine:
+              """Create a PostgreSQL engine without connecting immediately."""
+
+              resolved_url = (
+                  settings.database_url
+                  if database_url is None
+                  else database_url
+              )
+
+              normalized_url = normalize_database_url(resolved_url)
+
+              return create_engine(
+                  normalized_url,
+                  pool_pre_ping=True,
+                  pool_recycle=1800,
+              )
+
+
+          @lru_cache(maxsize=1)
+          def get_engine() -> Engine:
+              """Return the application-wide cached database engine."""
+
+              return create_database_engine()
+
+
+          def dispose_database_engine() -> None:
+              """Dispose the cached engine and clear the engine cache."""
+
+              if get_engine.cache_info().currsize:
+                  get_engine().dispose()
+
+              get_engine.cache_clear()
+          PY
+
+          cat > src/database/session.py <<'PY'
+          """Database session factory and transaction-safe session scope."""
+
+          from __future__ import annotations
+
+          from contextlib import contextmanager
+          from functools import lru_cache
+          from collections.abc import Iterator
+
+          from sqlalchemy.orm import Session, sessionmaker
+
+          from src.database.engine import get_engine
+
+
+          def create_session_factory(engine):
+              """Create a session factory bound to the supplied engine."""
+
+              return sessionmaker(
+                  bind=engine,
+                  autoflush=False,
+                  autocommit=False,
+                  expire_on_commit=False,
+              )
+
+
+          @lru_cache(maxsize=1)
+          def get_session_factory():
+              """Return the cached application session factory."""
+
+              return create_session_factory(get_engine())
+
+
+          @contextmanager
+          def session_scope(
+              session_factory=None,
+          ) -> Iterator[Session]:
+              """Provide a session with rollback on errors and guaranteed cleanup.
+
+              Transactions are not committed automatically. Application
+              services must explicitly commit successful write operations.
+              """
+
+              factory = session_factory or get_session_factory()
+              session = factory()
+
+              try:
+                  yield session
+              except Exception:
+                  session.rollback()
+                  raise
+              finally:
+                  session.close()
+          PY
+
+          cat > src/database/health.py <<'PY'
+          """Database connectivity and health checks."""
+
+          from __future__ import annotations
+
+          from dataclasses import dataclass
+          from time import perf_counter
+
+          from sqlalchemy import text
+          from sqlalchemy.engine import Engine
+          from sqlalchemy.exc import SQLAlchemyError
+
+          from src.database.engine import (
+              DatabaseConfigurationError,
+              get_engine,
+          )
+
+
+          @dataclass(frozen=True)
+          class DatabaseHealth:
+              """Result of a database health check."""
+
+              connected: bool
+              status: str
+              latency_ms: float | None = None
+
+
+          def check_database_health(
+              engine: Engine | None = None,
+          ) -> DatabaseHealth:
+              """Execute SELECT 1 and report database connectivity."""
+
+              try:
+                  database_engine = engine if engine is not None else get_engine()
+              except DatabaseConfigurationError:
+                  return DatabaseHealth(
+                      connected=False,
+                      status="not_configured",
+                  )
+
+              started = perf_counter()
+
+              try:
+                  with database_engine.connect() as connection:
+                      connection.execute(text("SELECT 1"))
+
+                  latency = (perf_counter() - started) * 1000
+
+                  return DatabaseHealth(
+                      connected=True,
+                      status="connected",
+                      latency_ms=round(latency, 2),
+                  )
+
+              except SQLAlchemyError:
+                  return DatabaseHealth(
+                      connected=False,
+                      status="connection_failed",
+                  )
+          PY
+
+      - name: Create Database Tests
+        run: |
+          cat > tests/test_database.py <<'PY'
+          """Tests for the database foundation."""
+
+          import pytest
+
+          from sqlalchemy import create_engine, text
+
+          from src.database.base import Base
+          from src.database.engine import (
+              DatabaseConfigurationError,
+              normalize_database_url,
+          )
+          from src.database.health import check_database_health
+          from src.database.session import (
+              create_session_factory,
+              session_scope,
+          )
+
+
+          def test_normalize_postgres_url():
+              result = normalize_database_url(
+                  "postgres://user:pass@localhost:5432/testdb"
+              )
+
+              assert result.startswith("postgresql+psycopg://")
+
+
+          def test_normalize_postgresql_url():
+              result = normalize_database_url(
+                  "postgresql://user:pass@localhost:5432/testdb"
+              )
+
+              assert result.startswith("postgresql+psycopg://")
+
+
+          def test_keep_psycopg_url_unchanged():
+              url = "postgresql+psycopg://user:pass@localhost/testdb"
+
+              assert normalize_database_url(url) == url
+
+
+          def test_reject_empty_database_url():
+              with pytest.raises(DatabaseConfigurationError):
+                  normalize_database_url("")
+
+
+          def test_reject_unsupported_database_url():
+              with pytest.raises(DatabaseConfigurationError):
+                  normalize_database_url("sqlite:///test.db")
+
+
+          def test_database_health_with_sqlite_test_engine():
+              engine = create_engine("sqlite:///:memory:")
+
+              try:
+                  result = check_database_health(engine)
+
+                  assert result.connected is True
+                  assert result.status == "connected"
+                  assert result.latency_ms is not None
+              finally:
+                  engine.dispose()
+
+
+          def test_session_factory_and_session_scope():
+              engine = create_engine("sqlite:///:memory:")
+              factory = create_session_factory(engine)
+
+              try:
+                  with session_scope(factory) as session:
+                      result = session.execute(
+                          text("SELECT 1")
+                      ).scalar_one()
+
+                      assert result == 1
+              finally:
+                  engine.dispose()
+
+
+          def test_base_is_sqlalchemy_declarative_base():
+              assert hasattr(Base, "metadata")
+              assert Base.metadata is not None
+          PY
+
+      - name: Validate Python Syntax
+        run: |
+          python -m compileall -q config src tests
+
+      - name: Run Database Tests
+        run: |
+          python -m pytest tests/test_database.py -v
+
+      - name: Run Full Test Suite
+        run: |
+          python -m pytest -q
+
+      - name: Check Dependency Compatibility
+        run: |
+          python -m pip check
+
+      - name: Commit Database Foundation
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add src/database tests/test_database.py
+
+          if git diff --cached --quiet; then
+            echo "No database changes to commit."
+          else
+            git commit -m "build: add PostgreSQL database foundation"
+            git push origin HEAD:main
+          fi

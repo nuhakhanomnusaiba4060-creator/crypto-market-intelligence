@@ -15,3 +15,17 @@ __all__ = [
     "CollectedDataset",
     "DeFiLlamaCollector",
 ]
+
+from src.data_sources.defillama.quality import (
+    DatasetQuality,
+    DeFiLlamaQualityValidator,
+    QualityIssue,
+    QualityReport,
+)
+
+__all__ += [
+    "DatasetQuality",
+    "DeFiLlamaQualityValidator",
+    "QualityIssue",
+    "QualityReport",
+]

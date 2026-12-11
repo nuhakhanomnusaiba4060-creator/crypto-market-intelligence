@@ -1,0 +1,253 @@
+
+name: Setup Configuration Foundation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  setup:
+    name: Create and Test Configuration
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure Git
+        run: |
+          git config --global init.defaultObjectFormat sha256
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependency
+        run: python -m pip install pytest
+
+      - name: Create configuration files
+        run: |
+          mkdir -p config src/utils tests
+
+          touch config/__init__.py
+          touch src/__init__.py
+          touch src/utils/__init__.py
+
+          cat > config/settings.py <<'PY'
+          """Central application settings."""
+
+          import os
+          from dataclasses import dataclass
+          from pathlib import Path
+
+          PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+          def _load_dotenv() -> None:
+              env_file = PROJECT_ROOT / ".env"
+              if not env_file.exists():
+                  return
+
+              for line in env_file.read_text(encoding="utf-8").splitlines():
+                  line = line.strip()
+                  if not line or line.startswith("#") or "=" not in line:
+                      continue
+                  key, value = line.split("=", 1)
+                  key = key.strip()
+                  value = value.strip().strip('"').strip("'")
+                  if key and key not in os.environ:
+                      os.environ[key] = value
+
+          _load_dotenv()
+
+          def _get_bool(name: str, default: bool) -> bool:
+              value = os.getenv(name)
+              if value is None:
+                  return default
+              normalized = value.strip().lower()
+              if normalized in {"1", "true", "yes", "on"}:
+                  return True
+              if normalized in {"0", "false", "no", "off"}:
+                  return False
+              raise ValueError(f"{name} must be a boolean value")
+
+          @dataclass(frozen=True)
+          class Settings:
+              app_name: str
+              environment: str
+              timezone: str
+              log_level: str
+              database_url: str
+              telegram_bot_token: str
+              telegram_chat_id: str
+              debug: bool
+
+          def load_settings() -> Settings:
+              environment = os.getenv("APP_ENV", "development").strip().lower()
+              log_level = os.getenv("LOG_LEVEL", "INFO").strip().upper()
+
+              allowed_environments = {"development", "testing", "production"}
+              allowed_log_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+
+              if environment not in allowed_environments:
+                  raise ValueError("APP_ENV is not supported")
+
+              if log_level not in allowed_log_levels:
+                  raise ValueError("LOG_LEVEL is not supported")
+
+              return Settings(
+                  app_name=os.getenv(
+                      "APP_NAME", "Crypto Market Intelligence"
+                  ).strip(),
+                  environment=environment,
+                  timezone=os.getenv("APP_TIMEZONE", "Asia/Dhaka").strip(),
+                  log_level=log_level,
+                  database_url=os.getenv("DATABASE_URL", "").strip(),
+                  telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
+                  telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
+                  debug=_get_bool("DEBUG", False),
+              )
+
+          settings = load_settings()
+          PY
+
+          cat > src/utils/logging_config.py <<'PY'
+          """Application logging configuration."""
+
+          import logging
+          import os
+
+          def configure_logging(level: str | None = None) -> None:
+              selected_level = (level or os.getenv("LOG_LEVEL", "INFO")).upper()
+              numeric_level = getattr(logging, selected_level, None)
+
+              if not isinstance(numeric_level, int):
+                  raise ValueError("Invalid logging level")
+
+              logging.basicConfig(
+                  level=numeric_level,
+                  format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+                  datefmt="%Y-%m-%d %H:%M:%S",
+                  force=True,
+              )
+          PY
+
+          cat > streamlit_app.py <<'PY'
+          """Streamlit entry point for Crypto Market Intelligence."""
+
+          import streamlit as st
+
+          from config.settings import settings
+          from src.utils.logging_config import configure_logging
+
+          configure_logging(settings.log_level)
+
+          st.set_page_config(
+              page_title=settings.app_name,
+              page_icon="📊",
+              layout="wide",
+          )
+
+          st.title("Crypto Market Intelligence")
+          st.caption("Evidence-based cryptocurrency market research.")
+
+          st.info(
+              "Foundation initialized. Market data modules "
+              "will be connected in subsequent development phases."
+          )
+
+          st.write("Environment:", settings.environment)
+          st.write("Timezone:", settings.timezone)
+          st.write("Database configured:", bool(settings.database_url))
+          PY
+
+          cat > tests/test_settings.py <<'PY'
+          """Tests for application settings."""
+
+          import os
+          import subprocess
+          import sys
+
+          import pytest
+
+          from config.settings import load_settings
+
+          def test_default_settings():
+              settings = load_settings()
+              assert settings.app_name == "Crypto Market Intelligence"
+              assert settings.environment in {
+                  "development", "testing", "production"
+              }
+              assert settings.timezone == "Asia/Dhaka"
+              assert settings.log_level == "INFO"
+              assert settings.debug is False
+
+          def test_environment_overrides(monkeypatch):
+              monkeypatch.setenv("APP_ENV", "testing")
+              monkeypatch.setenv("APP_TIMEZONE", "UTC")
+              monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+              monkeypatch.setenv("DEBUG", "true")
+
+              settings = load_settings()
+
+              assert settings.environment == "testing"
+              assert settings.timezone == "UTC"
+              assert settings.log_level == "DEBUG"
+              assert settings.debug is True
+
+          def test_invalid_environment(monkeypatch):
+              monkeypatch.setenv("APP_ENV", "invalid")
+
+              with pytest.raises(ValueError):
+                  load_settings()
+
+          def test_invalid_log_level(monkeypatch):
+              monkeypatch.setenv("LOG_LEVEL", "INVALID")
+
+              with pytest.raises(ValueError):
+                  load_settings()
+
+          def test_invalid_boolean(monkeypatch):
+              monkeypatch.setenv("DEBUG", "maybe")
+
+              with pytest.raises(ValueError):
+                  load_settings()
+          PY
+
+          cat > .env.example <<'ENV'
+          # Application
+          APP_NAME=Crypto Market Intelligence
+          APP_ENV=development
+          APP_TIMEZONE=Asia/Dhaka
+          LOG_LEVEL=INFO
+          DEBUG=false
+
+          # Database
+          DATABASE_URL=
+
+          # Telegram - keep real credentials out of this file
+          TELEGRAM_BOT_TOKEN=
+          TELEGRAM_CHAT_ID=
+          ENV
+
+      - name: Run configuration tests
+        run: |
+          python -m pytest tests/test_settings.py -v
+
+      - name: Commit generated files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add config src/utils streamlit_app.py tests/test_settings.py .env.example
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "build: add configuration and environment foundation"
+            git push origin HEAD:main
+          fi

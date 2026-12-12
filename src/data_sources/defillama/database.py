@@ -1,3 +1,4 @@
+
 """Persist DeFiLlama collection reports using existing repositories."""
 
 from __future__ import annotations
@@ -27,7 +28,10 @@ DATASET_METRICS = {
     "stablecoins": "defillama.stablecoins",
     "stablecoin_historical": "defillama.stablecoin_historical",
     "dex_volume": "defillama.dex_volume",
+    "fees": "defillama.fees",
+    "revenue": "defillama.revenue",
 }
+
 
 @dataclass(frozen=True)
 class PersistenceResult:
@@ -36,6 +40,7 @@ class PersistenceResult:
     saved_records: int
     failed_datasets: tuple[str, ...]
     status: str
+
 
 def _get_or_create_source(
     repository: DataSourceRepository,
@@ -64,6 +69,7 @@ def _get_or_create_source(
         is_active=True,
     )
     return source
+
 
 def persist_collection_report(
     session: Session,
@@ -103,7 +109,10 @@ def persist_collection_report(
                 )
 
             observed_at = dataset.collected_at
-            if observed_at.tzinfo is None:
+            if (
+                observed_at.tzinfo is None
+                or observed_at.utcoffset() is None
+            ):
                 observed_at = observed_at.replace(
                     tzinfo=timezone.utc
                 )

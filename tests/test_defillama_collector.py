@@ -1,3 +1,4 @@
+
 from datetime import timezone
 
 import httpx
@@ -97,21 +98,47 @@ def test_empty_dataset_is_rejected():
 
 def test_collector_returns_dataset_metadata():
     def handler(request):
+        responses = {
+            "/protocols": [{"name": "Aave"}],
+            "/v2/chains": [{"name": "Ethereum", "tvl": 100}],
+            "/v2/historicalChainTvl": [[1700000000, 100]],
+            "/stablecoins": {"peggedAssets": [{"name": "USDT"}]},
+            "/stablecoincharts/all": [[1700000000, 100]],
+            "/overview/dexs": {"total24h": 1000},
+            "/overview/fees": {"total24h": 50},
+            "/overview/revenue": {"total24h": 25},
+        }
+
+        if request.url.path not in responses:
+            return httpx.Response(404)
+
         return httpx.Response(
             200,
-            json=[{"name": "Ethereum", "tvl": 100}],
+            json=responses[request.url.path],
         )
 
     client = make_client(handler)
 
     with DeFiLlamaCollector(client) as collector:
-        report = collector._collect_test_dataset = None
-        result = client.get_json(
-            "/v2/chains",
-            expected_type=list,
-        )
+        report = collector.collect_all()
 
-    assert len(result) == 1
+    assert report.status == "SUCCESS"
+    assert report.success_count == 8
+    assert report.failure_count == 0
+
+    assert "fees" in report.datasets
+    assert "revenue" in report.datasets
+
+    assert report.datasets["fees"].endpoint == "/overview/fees"
+    assert report.datasets["revenue"].endpoint == "/overview/revenue"
+
+    assert report.datasets["fees"].record_count == 1
+    assert report.datasets["revenue"].record_count == 1
+
+    assert (
+        report.datasets["fees"].collected_at.tzinfo
+        == timezone.utc
+    )
 
 
 def test_collector_reports_partial_failures():
@@ -135,8 +162,15 @@ def test_collector_reports_partial_failures():
 
     assert report.status == "PARTIAL"
     assert report.success_count == 1
-    assert report.failure_count == 5
+    assert report.failure_count == 7
+
+    assert len(calls) == 8
+    assert "/overview/fees" in calls
+    assert "/overview/revenue" in calls
+
     assert report.datasets["protocol_tvl"].record_count == 1
-    assert report.datasets[
-        "protocol_tvl"
-    ].collected_at.tzinfo == timezone.utc
+
+    assert (
+        report.datasets["protocol_tvl"].collected_at.tzinfo
+        == timezone.utc
+    )

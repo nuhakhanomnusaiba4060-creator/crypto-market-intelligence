@@ -592,3 +592,366 @@ def downgrade() -> None:
     op.drop_table('assets')
     # ### end Alembic commands ###
     
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+
+def _task29_utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ============================================================
+# TASK 2.9 — COMPLETE PROJECT DATABASE REQUIREMENTS
+# Existing models and tables must remain unchanged.
+# ============================================================
+
+
+class MarketSnapshot(Base):
+    __tablename__ = "market_snapshots"
+    __table_args__ = (
+        UniqueConstraint(
+            "asset_id", "timeframe", "observed_at",
+            name="uq_market_snapshot_asset_time",
+        ),
+        Index("ix_market_snapshots_asset_time", "asset_id", "observed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    asset_id: Mapped[int] = mapped_column(
+        ForeignKey("assets.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("data_sources.id", ondelete="SET NULL")
+    )
+    timeframe: Mapped[str] = mapped_column(String(20), nullable=False)
+    price: Mapped[float] = mapped_column(Numeric(28, 12), nullable=False)
+    volume: Mapped[float] = mapped_column(Numeric(32, 12), nullable=False)
+    market_cap: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )
+
+
+class StablecoinMetric(Base):
+    __tablename__ = "stablecoin_metrics"
+    __table_args__ = (
+        UniqueConstraint(
+            "stablecoin", "chain", "observed_at",
+            name="uq_stablecoin_chain_observed",
+        ),
+        Index("ix_stablecoin_metrics_observed", "observed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("data_sources.id", ondelete="SET NULL")
+    )
+    stablecoin: Mapped[str] = mapped_column(String(80), nullable=False)
+    chain: Mapped[str | None] = mapped_column(String(100))
+    circulating_supply: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    market_cap: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    peg_price: Mapped[float | None] = mapped_column(Numeric(28, 12))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )
+
+
+class DefiMetric(Base):
+    __tablename__ = "defi_metrics"
+    __table_args__ = (
+        UniqueConstraint(
+            "protocol", "chain", "observed_at",
+            name="uq_defi_protocol_chain_observed",
+        ),
+        Index("ix_defi_metrics_protocol_time", "protocol", "observed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("data_sources.id", ondelete="SET NULL")
+    )
+    protocol: Mapped[str] = mapped_column(String(160), nullable=False)
+    chain: Mapped[str | None] = mapped_column(String(100))
+    tvl: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    fees: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    revenue: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    period: Mapped[str | None] = mapped_column(String(30))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )
+
+
+class ExchangeFlow(Base):
+    __tablename__ = "exchange_flows"
+    __table_args__ = (
+        Index("ix_exchange_flows_asset_time", "asset_id", "observed_at"),
+        Index("ix_exchange_flows_exchange_time", "exchange", "observed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    asset_id: Mapped[int | None] = mapped_column(
+        ForeignKey("assets.id", ondelete="SET NULL")
+    )
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("data_sources.id", ondelete="SET NULL")
+    )
+    exchange: Mapped[str] = mapped_column(String(120), nullable=False)
+    asset_symbol: Mapped[str | None] = mapped_column(String(40))
+    inflow: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    outflow: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    net_flow: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )
+
+
+class MacroMetric(Base):
+    __tablename__ = "macro_metrics"
+    __table_args__ = (
+        UniqueConstraint(
+            "indicator", "region", "observed_at",
+            name="uq_macro_metrics_indicator_region_time",
+        ),
+        Index("ix_macro_metrics_indicator_time", "indicator", "observed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("data_sources.id", ondelete="SET NULL")
+    )
+    indicator: Mapped[str] = mapped_column(String(120), nullable=False)
+    value: Mapped[float] = mapped_column(Numeric(32, 12), nullable=False)
+    unit: Mapped[str | None] = mapped_column(String(60))
+    region: Mapped[str] = mapped_column(
+        String(100), nullable=False, default="global"
+    )
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )
+
+
+class EtfFlow(Base):
+    __tablename__ = "etf_flows"
+    __table_args__ = (
+        UniqueConstraint("ticker", "observed_at", name="uq_etf_ticker_observed"),
+        Index("ix_etf_flows_observed", "observed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("data_sources.id", ondelete="SET NULL")
+    )
+    ticker: Mapped[str] = mapped_column(String(40), nullable=False)
+    asset_symbol: Mapped[str | None] = mapped_column(String(40))
+    net_flow: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    inflow: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    outflow: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    aum: Mapped[float | None] = mapped_column(Numeric(32, 12))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )
+
+
+class SentimentMetric(Base):
+    __tablename__ = "sentiment_metrics"
+    __table_args__ = (
+        UniqueConstraint(
+            "metric_name", "observed_at",
+            name="uq_sentiment_metric_observed",
+        ),
+        CheckConstraint(
+            "score IS NULL OR (score >= 0 AND score <= 100)",
+            name="ck_sentiment_score_range",
+        ),
+        Index("ix_sentiment_metrics_observed", "observed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("data_sources.id", ondelete="SET NULL")
+    )
+    metric_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    score: Mapped[float | None] = mapped_column(Numeric(8, 4))
+    classification: Mapped[str | None] = mapped_column(String(80))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )
+
+
+class CycleMetric(Base):
+    __tablename__ = "cycle_metrics"
+    __table_args__ = (
+        UniqueConstraint(
+            "metric_name", "observed_at",
+            name="uq_cycle_metric_observed",
+        ),
+        Index("ix_cycle_metrics_observed", "observed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("data_sources.id", ondelete="SET NULL")
+    )
+    metric_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    value: Mapped[float] = mapped_column(Numeric(32, 12), nullable=False)
+    zone: Mapped[str | None] = mapped_column(String(80))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )
+
+
+class NewsArticle(Base):
+    __tablename__ = "news_articles"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_id", "external_id",
+            name="uq_news_article_source_external",
+        ),
+        Index("ix_news_articles_published", "published_at"),
+        Index("ix_news_articles_category_published", "category", "published_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("data_sources.id", ondelete="SET NULL")
+    )
+    external_id: Mapped[str | None] = mapped_column(String(250))
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    content: Mapped[str | None] = mapped_column(Text)
+    url: Mapped[str | None] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(
+        String(80), nullable=False, default="general"
+    )
+    language: Mapped[str | None] = mapped_column(String(20))
+    sentiment_score: Mapped[float | None] = mapped_column(Numeric(8, 5))
+    reliability_score: Mapped[float | None] = mapped_column(Numeric(8, 5))
+    impact_score: Mapped[float | None] = mapped_column(Numeric(8, 5))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )
+    payload: Mapped[dict | None] = mapped_column(JSON)
+
+
+class RiskAssessment(Base):
+    __tablename__ = "risk_assessments"
+    __table_args__ = (
+        CheckConstraint(
+            "risk_score >= 0 AND risk_score <= 100",
+            name="ck_risk_assessment_score_range",
+        ),
+        Index("ix_risk_assessments_assessed_at", "assessed_at"),
+        Index("ix_risk_assessments_level_time", "risk_level", "assessed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    risk_score: Mapped[float] = mapped_column(Numeric(8, 4), nullable=False)
+    risk_level: Mapped[str] = mapped_column(String(40), nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text)
+    components: Mapped[dict | None] = mapped_column(JSON)
+    assessed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    engine_version: Mapped[str | None] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )
+
+
+class MarketSignal(Base):
+    __tablename__ = "market_signals"
+    __table_args__ = (
+        Index("ix_market_signals_decision_time", "decision", "created_at"),
+        Index("ix_market_signals_asset_time", "asset_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    asset_id: Mapped[int | None] = mapped_column(
+        ForeignKey("assets.id", ondelete="SET NULL")
+    )
+    risk_assessment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("risk_assessments.id", ondelete="SET NULL")
+    )
+    decision: Mapped[str] = mapped_column(String(30), nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Numeric(8, 4))
+    rationale: Mapped[str | None] = mapped_column(Text)
+    supporting_data: Mapped[dict | None] = mapped_column(JSON)
+    target_data: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )
+
+
+class CollectionLog(Base):
+    __tablename__ = "collection_logs"
+    __table_args__ = (
+        Index("ix_collection_logs_source_started", "source_id", "started_at"),
+        Index("ix_collection_logs_status_started", "status", "started_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("data_sources.id", ondelete="SET NULL")
+    )
+    dataset: Mapped[str] = mapped_column(String(120), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    records_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    details: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )
+
+
+class DataQualityLog(Base):
+    __tablename__ = "data_quality_logs"
+    __table_args__ = (
+        Index("ix_data_quality_dataset_checked", "dataset", "checked_at"),
+        Index("ix_data_quality_status_checked", "status", "checked_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    dataset: Mapped[str] = mapped_column(String(120), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    severity: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="info"
+    )
+    check_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    message: Mapped[str | None] = mapped_column(Text)
+    records_checked: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    records_failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    details: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_task29_utc_now, nullable=False
+    )

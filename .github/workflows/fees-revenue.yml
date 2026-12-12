@@ -31,6 +31,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
+      - name: Verify required files
+        run: |
+          test -f src/data_sources/defillama/collector.py
+          test -f src/data_sources/defillama/quality.py
+          test -f src/data_sources/defillama/database.py
+          test -f tests/test_defillama_collector.py
+          test -f tests/test_defillama_quality.py
+          test -f tests/test_defillama_database.py
+
       - name: Apply integration changes
         run: |
           python - <<'PY'
@@ -160,14 +169,14 @@ jobs:
             tests/test_defillama_quality.py \
             tests/test_defillama_database.py
 
-            - name: Run complete test suite
+      - name: Run complete test suite
         env:
           APP_ENV: testing
           DATABASE_URL: sqlite:///:memory:
         run: pytest -q
 
       - name: Commit integration
-        if: ${{ success() }}
+        if: success()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

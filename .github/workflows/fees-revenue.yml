@@ -58,12 +58,12 @@ jobs:
       - name: Run focused DeFiLlama tests
         env:
           APP_ENV: testing
-          DATABASE_URL: sqlite:///:memory:
+          DATABASE_URL: "sqlite:///:memory:"
         run: |
           pytest -q tests/test_defillama_collector.py tests/test_defillama_quality.py tests/test_defillama_database.py
 
       - name: Run complete test suite
         env:
           APP_ENV: testing
-          DATABASE_URL: sqlite:///:memory:
+          DATABASE_URL: "sqlite:///:memory:"
         run: pytest -q

@@ -1,3 +1,4 @@
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -60,6 +61,14 @@ def make_complete_report():
             "dex_volume": make_dataset(
                 "dex_volume",
                 {"total24h": 1000},
+            ),
+            "fees": make_dataset(
+                "fees",
+                {"total24h": 50},
+            ),
+            "revenue": make_dataset(
+                "revenue",
+                {"total24h": 25},
             ),
         },
     )

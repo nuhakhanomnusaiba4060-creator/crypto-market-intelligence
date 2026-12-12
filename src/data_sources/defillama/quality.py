@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import math
@@ -18,10 +19,10 @@ REQUIRED_DATASETS = {
     "stablecoins",
     "stablecoin_historical",
     "dex_volume",
+    "fees",
+    "revenue",
 }
 
-# These values represent financial or quantity metrics.
-# Negative values are not accepted for these fields.
 NON_NEGATIVE_METRIC_KEYS = {
     "tvl",
     "totalLiquidityUSD",
@@ -78,9 +79,7 @@ class DatasetQuality:
 @dataclass
 class QualityReport:
     checked_at: datetime
-    datasets: dict[str, DatasetQuality] = field(
-        default_factory=dict
-    )
+    datasets: dict[str, DatasetQuality] = field(default_factory=dict)
     issues: list[QualityIssue] = field(default_factory=list)
     missing_datasets: list[str] = field(default_factory=list)
 
@@ -174,8 +173,9 @@ class DeFiLlamaQualityValidator:
         elif isinstance(value, list):
             for item in value:
                 timestamps.extend(
-                    DeFiLlamaQualityValidator
-                    ._find_source_timestamps(item, key)
+                    DeFiLlamaQualityValidator._find_source_timestamps(
+                        item, key
+                    )
                 )
 
         elif (
@@ -190,7 +190,6 @@ class DeFiLlamaQualityValidator:
             }
         ):
             try:
-                # Unix timestamps are expected in seconds.
                 parsed = datetime.fromtimestamp(
                     value,
                     tz=timezone.utc,
@@ -376,8 +375,6 @@ class DeFiLlamaQualityValidator:
             not isinstance(record, dict)
             for record in records
         ):
-            # Historical chart APIs can return arrays such as
-            # [timestamp, value]. Those are valid records.
             if not (
                 isinstance(dataset.data, list)
                 and all(

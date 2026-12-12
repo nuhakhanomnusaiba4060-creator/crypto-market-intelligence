@@ -1,0 +1,131 @@
+
+name: Free API Smoke Test
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Configure Git SHA-256
+        run: git config --global init.defaultObjectFormat sha256
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run API Smoke Tests
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import time
+          import urllib.request
+          import urllib.error
+
+          tests = [
+              ("Binance", "https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT", "json"),
+              ("DeFiLlama", "https://api.llama.fi/tvl/ethereum", "number"),
+              ("Alternative.me", "https://api.alternative.me/fng/?limit=1", "json"),
+              ("SEC EDGAR", "https://data.sec.gov/submissions/CIK0000320193.json", "json"),
+              ("GDELT", "https://api.gdeltproject.org/api/v2/doc/doc?query=bitcoin&mode=ArtList&format=json&maxrecords=1", "json"),
+              ("OFAC", "https://ofac.treasury.gov/sanctions-list-service", "html"),
+          ]
+
+          results = []
+
+          def check(name, url, expected):
+              start = time.monotonic()
+              try:
+                  req = urllib.request.Request(
+                      url,
+                      headers={
+                          "User-Agent": "CryptoMarketIntelligence/1.0 contact: admin@example.com",
+                          "Accept": "application/json,text/html,*/*",
+                      },
+                  )
+                  with urllib.request.urlopen(req, timeout=20) as response:
+                      body = response.read(2_000_000)
+                      status = response.status
+
+                  if status != 200:
+                      raise ValueError(f"HTTP {status}")
+
+                  if expected == "json":
+                      data = json.loads(body)
+                      if not data:
+                          raise ValueError("Empty JSON response")
+                  elif expected == "number":
+                      value = float(body.decode().strip())
+                      if value <= 0:
+                          raise ValueError("Invalid TVL value")
+                  elif expected == "html":
+                      if b"Sanctions List" not in body:
+                          raise ValueError("Expected page content not found")
+
+                  result = "PASS"
+                  detail = f"HTTP {status}"
+
+              except Exception as exc:
+                  result = "FAIL"
+                  detail = f"{type(exc).__name__}: {exc}"
+
+              latency = round((time.monotonic() - start) * 1000)
+              results.append({
+                  "source": name,
+                  "result": result,
+                  "latency_ms": latency,
+                  "detail": detail,
+              })
+
+          for item in tests:
+              check(*item)
+
+          key = os.getenv("FRED_API_KEY")
+          if key:
+              url = (
+                  "https://api.stlouisfed.org/fred/series/observations"
+                  f"?series_id=GDP&api_key={key}&file_type=json&limit=1"
+              )
+              check("FRED", url, "json")
+          else:
+              results.append({
+                  "source": "FRED",
+                  "result": "NOT TESTED",
+                  "latency_ms": 0,
+                  "detail": "FRED_API_KEY secret not configured",
+              })
+
+          print("\n========== API SMOKE TEST RESULTS ==========")
+          for item in results:
+              print(json.dumps(item, ensure_ascii=False))
+
+          passed = sum(x["result"] == "PASS" for x in results)
+          failed = sum(x["result"] == "FAIL" for x in results)
+          untested = sum(x["result"] == "NOT TESTED" for x in results)
+
+          print("\n========== SUMMARY ==========")
+          print(f"PASS: {passed}")
+          print(f"FAIL: {failed}")
+          print(f"NOT TESTED: {untested}")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "w") as f:
+              f.write("# Free API Smoke Test Results\n\n")
+              f.write("| Source | Result | Latency | Details |\n")
+              f.write("|---|---|---:|---|\n")
+              for x in results:
+                  f.write(
+                      f"| {x['source']} | {x['result']} | "
+                      f"{x['latency_ms']} ms | {x['detail']} |\n"
+                  )
+
+          if failed:
+              raise SystemExit(1)
+          PY

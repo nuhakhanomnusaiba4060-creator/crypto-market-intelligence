@@ -32,8 +32,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements-dev.txt
 
       - name: Install dependencies
         run: |
@@ -54,7 +52,7 @@ jobs:
           python -c "from src.data_sources.defillama.quality import REQUIRED_DATASETS; assert {'fees', 'revenue'} <= REQUIRED_DATASETS"
           python -c "from src.data_sources.defillama.database import DATASET_METRICS; assert DATASET_METRICS['fees'] == 'defillama.fees'; assert DATASET_METRICS['revenue'] == 'defillama.revenue'"
 
-      - name: Compile source and tests
+      - name: Compile Python files
         run: python -m compileall -q src tests
 
       - name: Run focused DeFiLlama tests
@@ -62,10 +60,7 @@ jobs:
           APP_ENV: testing
           DATABASE_URL: sqlite:///:memory:
         run: |
-          pytest -q \
-            tests/test_defillama_collector.py \
-            tests/test_defillama_quality.py \
-            tests/test_defillama_database.py
+          pytest -q tests/test_defillama_collector.py tests/test_defillama_quality.py tests/test_defillama_database.py
 
       - name: Run complete test suite
         env:

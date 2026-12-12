@@ -1,12 +1,187 @@
 
-name: DeFiLlama Fees Revenue Workflow Test
+name: DeFiLlama Fees and Revenue Integration
 
 "on":
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  workflow-test:
+  integrate:
+    name: Integrate Fees and Revenue
     runs-on: ubuntu-latest
+
     steps:
-      - name: Confirm workflow execution
-        run: echo "Workflow started successfully."
+      - name: Configure Git SHA-256
+        run: git config --global init.defaultObjectFormat sha256
+
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Apply integration changes
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          def replace_once(path, old, new):
+              file = Path(path)
+              content = file.read_text(encoding="utf-8")
+              count = content.count(old)
+
+              if count != 1:
+                  raise RuntimeError(
+                      f"{path}: expected one match, found {count}"
+                  )
+
+              file.write_text(
+                  content.replace(old, new, 1),
+                  encoding="utf-8",
+              )
+
+          replace_once(
+              "src/data_sources/defillama/collector.py",
+              (
+                  "        report.finished_at = datetime.now(timezone.utc)\n"
+                  "        return report"
+              ),
+              """        self._collect(
+                      report,
+                      name="fees",
+                      endpoint="/overview/fees",
+                      params={
+                          "excludeTotalDataChart": "true",
+                          "excludeTotalDataChartBreakdown": "true",
+                      },
+                      expected_type=dict,
+                  )
+                  self._collect(
+                      report,
+                      name="revenue",
+                      endpoint="/overview/revenue",
+                      params={
+                          "excludeTotalDataChart": "true",
+                          "excludeTotalDataChartBreakdown": "true",
+                      },
+                      expected_type=dict,
+                  )
+                  report.finished_at = datetime.now(timezone.utc)
+                  return report""",
+          )
+
+          replace_once(
+              "src/data_sources/defillama/quality.py",
+              '    "dex_volume",\n}',
+              '    "dex_volume",\n    "fees",\n    "revenue",\n}',
+          )
+
+          replace_once(
+              "src/data_sources/defillama/database.py",
+              '    "dex_volume": "defillama.dex_volume",\n}',
+              (
+                  '    "dex_volume": "defillama.dex_volume",\n'
+                  '    "fees": "defillama.fees",\n'
+                  '    "revenue": "defillama.revenue",\n}'
+              ),
+          )
+
+          replace_once(
+              "tests/test_defillama_collector.py",
+              "    assert report.failure_count == 5",
+              "    assert report.failure_count == 7",
+          )
+
+          replace_once(
+              "tests/test_defillama_quality.py",
+              (
+                  '            "dex_volume": make_dataset(\n'
+                  '                "dex_volume",\n'
+                  '                {"total24h": 1000},\n'
+                  '            ),\n'
+                  '        },'
+              ),
+              (
+                  '            "dex_volume": make_dataset(\n'
+                  '                "dex_volume",\n'
+                  '                {"total24h": 1000},\n'
+                  '            ),\n'
+                  '            "fees": make_dataset(\n'
+                  '                "fees",\n'
+                  '                {"total24h": 50},\n'
+                  '            ),\n'
+                  '            "revenue": make_dataset(\n'
+                  '                "revenue",\n'
+                  '                {"total24h": 25},\n'
+                  '            ),\n'
+                  '        },'
+              ),
+          )
+
+          print("Integration changes applied.")
+          PY
+
+      - name: Verify integration mapping
+        run: |
+          python - <<'PY'
+          from src.data_sources.defillama.quality import REQUIRED_DATASETS
+          from src.data_sources.defillama.database import DATASET_METRICS
+
+          assert "fees" in REQUIRED_DATASETS
+          assert "revenue" in REQUIRED_DATASETS
+
+          assert DATASET_METRICS["fees"] == "defillama.fees"
+          assert DATASET_METRICS["revenue"] == "defillama.revenue"
+
+          print("Integration mapping verification passed.")
+          PY
+
+      - name: Compile Python files
+        run: python -m compileall -q src tests
+
+      - name: Run DeFiLlama tests
+        env:
+          APP_ENV: testing
+          DATABASE_URL: sqlite:///:memory:
+        run: |
+          pytest -q \
+            tests/test_defillama_collector.py \
+            tests/test_defillama_quality.py \
+            tests/test_defillama_database.py
+
+      - name: Run complete test suite
+        env:
+          APP_ENV: testing
+          DATABASE_URL: sqlite:///:memory:
+        run: pytest -q
+
+      - name: Commit integration
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add \
+            src/data_sources/defillama/collector.py \
+            src/data_sources/defillama/quality.py \
+            src/data_sources/defillama/database.py \
+            tests/test_defillama_collector.py \
+            tests/test_defillama_quality.py
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Integrate DeFiLlama fees and revenue data"
+            git push origin HEAD:main
+          else
+            echo "No changes to commit."
+          fi

@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -170,6 +171,22 @@ class DeFiLlamaCollector:
                 "excludeTotalDataChart": "true",
                 "excludeTotalDataChartBreakdown": "true",
             },
+            expected_type=dict,
+        )
+
+        # Fees data
+        self._collect(
+            report,
+            name="fees",
+            endpoint="/overview/fees",
+            expected_type=dict,
+        )
+
+        # Revenue data
+        self._collect(
+            report,
+            name="revenue",
+            endpoint="/overview/revenue",
             expected_type=dict,
         )
 

@@ -14,9 +14,10 @@ from src.database.repositories.etf import EtfFlowRepository
 
 SOURCE_KEY = "farside_etf_flows"
 
+
 ETF_URLS = {
-    "BTC": "https://farside.co.uk/BTC/",
-    "ETH": "https://farside.co.uk/ETH/",
+    "BTC": "https://farside.co.uk/bitcoin-etf-flow-all-data/",
+    "ETH": "https://farside.co.uk/ethereum-etf-flow-all-data/",
 }
 
 TIMEOUT = 30

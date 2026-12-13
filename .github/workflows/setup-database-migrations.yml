@@ -132,6 +132,8 @@ jobs:
 
       - name: Verify ORM Model Registration
         run: |
+          set -euo pipefail
+
           python - <<'PY'
           from src.database import Base
           import src.database.models
@@ -170,23 +172,68 @@ jobs:
           print(f"Project tables registered: {len(expected)}")
           PY
 
-      - name: Generate Initial Migration
+      - name: Verify Existing Migration
         run: |
           set -euo pipefail
 
-          if ! find alembic/versions \
-            -maxdepth 1 \
-            -type f \
-            -name '*.py' \
-            ! -name '__init__.py' | grep -q .; then
+          python - <<'PY'
+          from pathlib import Path
+          import re
+
+          revisions = list(
+              Path("alembic/versions").glob("*.py")
+          )
+
+          revisions = [
+              path for path in revisions
+              if path.name != "__init__.py"
+          ]
+
+          if not revisions:
+              raise SystemExit(
+                  "No existing Alembic revision found."
+              )
+
+          initial_found = False
+
+          for path in revisions:
+              content = path.read_text(encoding="utf-8")
+
+              if re.search(
+                  r"revision\s*:\s*str\s*=\s*['\"]741aae6caef0['\"]",
+                  content,
+              ):
+                  initial_found = True
+
+          if not initial_found:
+              raise SystemExit(
+                  "Expected initial revision 741aae6caef0 not found."
+              )
+
+          print("Existing initial migration: PASS")
+          PY
+
+      - name: Apply Existing Migration
+        run: |
+          set -euo pipefail
+
+          python -m alembic upgrade head
+
+          echo "Existing database migration applied."
+
+      - name: Generate Missing Model Migration
+        run: |
+          set -euo pipefail
+
+          if python -m alembic check; then
+            echo "ORM models already match database."
+          else
+            echo "Schema differences detected."
+            echo "Generating migration for missing models."
 
             python -m alembic revision \
               --autogenerate \
-              -m "initial database schema"
-
-          else
-            echo "Existing Alembic revision detected."
-            echo "Skipping initial migration generation."
+              -m "add remaining project database tables"
           fi
 
       - name: Validate Migration History
@@ -196,15 +243,21 @@ jobs:
           python -m alembic heads
           python -m alembic history
 
-      - name: Apply Database Migrations
+      - name: Apply All Database Migrations
         run: |
           set -euo pipefail
+
           python -m alembic upgrade head
+
+          echo "All database migrations applied."
 
       - name: Validate Migration Against Models
         run: |
           set -euo pipefail
+
           python -m alembic check
+
+          echo "Alembic model consistency: PASS"
 
       - name: Test Database Schema
         run: |
@@ -294,7 +347,7 @@ jobs:
 
           if remaining:
               raise SystemExit(
-                  f"Downgrade failed. Tables remain: {sorted(remaining)}"
+                  f"Downgrade failed: {sorted(remaining)}"
               )
 
           print("Migration downgrade: PASS")
@@ -343,7 +396,7 @@ jobs:
 
           if missing:
               raise SystemExit(
-                  f"Re-upgrade failed. Missing: {sorted(missing)}"
+                  f"Re-upgrade failed: {sorted(missing)}"
               )
 
           print("Migration re-upgrade: PASS")
@@ -352,17 +405,27 @@ jobs:
           engine.dispose()
           PY
 
+      - name: Final Alembic Consistency Check
+        run: |
+          set -euo pipefail
+
+          python -m alembic check
+
+          echo "Final Alembic consistency: PASS"
+
       - name: Run Existing Test Suite
         run: |
           set -euo pipefail
+
           python -m pytest -q
 
       - name: Check Dependencies
         run: |
           set -euo pipefail
+
           python -m pip check
 
-      - name: Commit Migration System
+      - name: Commit Migration Files
         run: |
           set -euo pipefail
 
@@ -375,12 +438,13 @@ jobs:
           if git diff --cached --quiet; then
             echo "No migration changes to commit."
           else
-            git commit -m "build: add Alembic database migration system"
+            git commit -m \
+              "feat(database): add remaining project schema migration"
 
             BRANCH="${GITHUB_REF#refs/heads/}"
 
             if [ -z "$BRANCH" ]; then
-              echo "Cannot determine target branch."
+              echo "Unable to determine current branch."
               exit 1
             fi
 

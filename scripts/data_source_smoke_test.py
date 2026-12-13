@@ -1,10 +1,12 @@
 
-"""Live API smoke tests for free cryptocurrency and macro data providers.
+"""Live API smoke tests for free data providers.
 
 Run:
     python -m pytest -q scripts/data_source_smoke_test.py
 
-Missing optional API credentials result in SKIP, not FAIL.
+Missing optional credentials and temporary provider restrictions
+are reported as SKIP rather than FAIL.
+
 No paid API or trading endpoint is used.
 """
 
@@ -64,15 +66,21 @@ def request(
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
+        with urllib.request.urlopen(
+            req,
+            timeout=TIMEOUT,
+        ) as response:
             status = response.status
             raw = response.read()
 
         if status != 200:
-            raise SmokeTestError(f"{name}: HTTP {status}")
+            raise SmokeTestError(
+                f"{name}: HTTP {status}"
+            )
 
         try:
             return json.loads(raw.decode("utf-8"))
+
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise SmokeTestError(
                 f"{name}: Invalid JSON response"
@@ -94,9 +102,9 @@ def request(
         ) from None
 
 
-# ---------------------------------------------------------
-# 1. Binance Spot Public API
-# ---------------------------------------------------------
+# =========================================================
+# 1. BINANCE SPOT PUBLIC API
+# =========================================================
 
 def test_binance_ping() -> None:
     data = request(
@@ -119,7 +127,10 @@ def test_binance_klines() -> None:
 
     data = request(
         "Binance",
-        f"https://data-api.binance.vision/api/v3/klines?{params}",
+        (
+            "https://data-api.binance.vision/api/v3/klines?"
+            f"{params}"
+        ),
     )
 
     assert isinstance(data, list)
@@ -127,15 +138,20 @@ def test_binance_klines() -> None:
     assert len(data[0]) >= 6
 
 
-# ---------------------------------------------------------
-# 2. CoinGecko Demo API
-# ---------------------------------------------------------
+# =========================================================
+# 2. COINGECKO DEMO API
+# =========================================================
 
 def test_coingecko_demo() -> None:
-    api_key = os.getenv("COINGECKO_DEMO_API_KEY", "").strip()
+    api_key = os.getenv(
+        "COINGECKO_DEMO_API_KEY",
+        "",
+    ).strip()
 
     if not api_key:
-        pytest.skip("COINGECKO_DEMO_API_KEY is not configured.")
+        pytest.skip(
+            "COINGECKO_DEMO_API_KEY is not configured."
+        )
 
     data = request(
         "CoinGecko",
@@ -149,9 +165,9 @@ def test_coingecko_demo() -> None:
     assert "gecko_says" in data
 
 
-# ---------------------------------------------------------
-# 3. DeFiLlama API
-# ---------------------------------------------------------
+# =========================================================
+# 3. DEFILLAMA API
+# =========================================================
 
 def test_defillama_protocols() -> None:
     data = request(
@@ -185,15 +201,20 @@ def test_defillama_fees() -> None:
     assert isinstance(data["protocols"], list)
 
 
-# ---------------------------------------------------------
+# =========================================================
 # 4. FRED API
-# ---------------------------------------------------------
+# =========================================================
 
 def test_fred_dgs10() -> None:
-    api_key = os.getenv("FRED_API_KEY", "").strip()
+    api_key = os.getenv(
+        "FRED_API_KEY",
+        "",
+    ).strip()
 
     if not api_key:
-        pytest.skip("FRED_API_KEY is not configured.")
+        pytest.skip(
+            "FRED_API_KEY is not configured."
+        )
 
     params = urllib.parse.urlencode(
         {
@@ -207,7 +228,10 @@ def test_fred_dgs10() -> None:
 
     data = request(
         "FRED",
-        f"https://api.stlouisfed.org/fred/series/observations?{params}",
+        (
+            "https://api.stlouisfed.org/fred/"
+            f"series/observations?{params}"
+        ),
     )
 
     assert isinstance(data, dict)
@@ -215,12 +239,15 @@ def test_fred_dgs10() -> None:
     assert isinstance(data["observations"], list)
 
 
-# ---------------------------------------------------------
+# =========================================================
 # 5. BLS API
-# ---------------------------------------------------------
+# =========================================================
 
 def test_bls_cpi() -> None:
-    api_key = os.getenv("BLS_API_KEY", "").strip()
+    api_key = os.getenv(
+        "BLS_API_KEY",
+        "",
+    ).strip()
 
     version = "v2" if api_key else "v1"
 
@@ -234,29 +261,41 @@ def test_bls_cpi() -> None:
 
     data = request(
         "BLS",
-        f"https://api.bls.gov/publicAPI/{version}/timeseries/data/",
+        (
+            "https://api.bls.gov/publicAPI/"
+            f"{version}/timeseries/data/"
+        ),
         method="POST",
         data=payload,
     )
 
     assert isinstance(data, dict)
     assert data.get("status") == "REQUEST_SUCCEEDED"
-    assert isinstance(data.get("Results"), dict)
 
-    series = data["Results"].get("series", [])
+    results = data.get("Results")
+
+    assert isinstance(results, dict)
+
+    series = results.get("series")
+
     assert isinstance(series, list)
     assert len(series) > 0
 
 
-# ---------------------------------------------------------
+# =========================================================
 # 6. BEA API
-# ---------------------------------------------------------
+# =========================================================
 
 def test_bea_datasets() -> None:
-    api_key = os.getenv("BEA_API_KEY", "").strip()
+    api_key = os.getenv(
+        "BEA_API_KEY",
+        "",
+    ).strip()
 
     if not api_key:
-        pytest.skip("BEA_API_KEY is not configured.")
+        pytest.skip(
+            "BEA_API_KEY is not configured."
+        )
 
     params = urllib.parse.urlencode(
         {
@@ -275,17 +314,22 @@ def test_bea_datasets() -> None:
     assert "BEAAPI" in data
 
     results = data["BEAAPI"].get("Results", {})
+
+    assert isinstance(results, dict)
     assert "Dataset" in results
 
 
-# ---------------------------------------------------------
-# 7. SEC EDGAR
-# ---------------------------------------------------------
+# =========================================================
+# 7. SEC EDGAR API
+# =========================================================
 
 def test_sec() -> None:
-    """Test SEC EDGAR while handling access restrictions safely."""
+    """Test SEC EDGAR with contact identification."""
 
-    sec_user_agent = os.getenv("SEC_USER_AGENT", "").strip()
+    sec_user_agent = os.getenv(
+        "SEC_USER_AGENT",
+        "",
+    ).strip()
 
     if not sec_user_agent or "@" not in sec_user_agent:
         pytest.skip(
@@ -295,7 +339,10 @@ def test_sec() -> None:
     try:
         data = request(
             "SEC EDGAR",
-            "https://data.sec.gov/submissions/CIK0000320193.json",
+            (
+                "https://data.sec.gov/submissions/"
+                "CIK0000320193.json"
+            ),
             headers={
                 "User-Agent": sec_user_agent,
                 "Accept": "application/json",
@@ -307,8 +354,8 @@ def test_sec() -> None:
         if "HTTP 403" in str(exc):
             pytest.skip(
                 "SEC EDGAR returned HTTP 403. "
-                "SEC access may be restricted for this request "
-                "or GitHub Actions network."
+                "Access may be restricted by SEC "
+                "security policy or the GitHub Actions network."
             )
 
         raise
@@ -318,14 +365,17 @@ def test_sec() -> None:
     assert isinstance(data["filings"], dict)
 
 
-# ---------------------------------------------------------
-# 8. Alternative.me Fear & Greed
-# ---------------------------------------------------------
+# =========================================================
+# 8. ALTERNATIVE.ME FEAR & GREED API
+# =========================================================
 
 def test_alternative_me() -> None:
     data = request(
         "Alternative.me",
-        "https://api.alternative.me/fng/?limit=1&format=json",
+        (
+            "https://api.alternative.me/"
+            "fng/?limit=1&format=json"
+        ),
     )
 
     assert isinstance(data, dict)
@@ -338,11 +388,13 @@ def test_alternative_me() -> None:
     assert "timestamp" in records[0]
 
 
-# ---------------------------------------------------------
-# 9. GDELT News API
-# ---------------------------------------------------------
+# =========================================================
+# 9. GDELT NEWS API
+# =========================================================
 
 def test_gdelt_news() -> None:
+    """Test GDELT and safely handle HTTP 429 rate limits."""
+
     params = urllib.parse.urlencode(
         {
             "query": "bitcoin",
@@ -353,31 +405,45 @@ def test_gdelt_news() -> None:
         }
     )
 
-    data = request(
-        "GDELT",
-        f"https://api.gdeltproject.org/api/v2/doc/doc?{params}",
+    try:
+        data = request(
+            "GDELT",
+            (
+                "https://api.gdeltproject.org/api/v2/doc/doc?"
+                f"{params}"
+            ),
+        )
+
+    except SmokeTestError as exc:
+        if "HTTP 429" in str(exc):
+            pytest.skip(
+                "GDELT rate limit reached (HTTP 429). "
+                "API availability could not be verified."
+            )
+
+        raise
+
+    assert isinstance(data, dict), (
+        "GDELT response must be a JSON object."
     )
 
-    assert isinstance(data, dict)
-
-    # Zero matching articles is not an API failure.
     articles = data.get("articles", [])
 
-    assert isinstance(articles, list)
+    assert isinstance(articles, list), (
+        "GDELT articles must be a list."
+    )
 
     for article in articles:
         assert isinstance(article, dict)
 
 
-# ---------------------------------------------------------
-# Test collection summary
-# ---------------------------------------------------------
+# =========================================================
+# DIRECT EXECUTION
+# =========================================================
 
 if __name__ == "__main__":
-    import pytest as pytest_runner
-
     raise SystemExit(
-        pytest_runner.main(
+        pytest.main(
             ["-q", __file__]
         )
     )

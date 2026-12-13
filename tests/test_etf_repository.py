@@ -61,38 +61,52 @@ def test_save_flow(repository, source):
 
 def test_update_existing_flow(repository):
     observed_at = datetime.now(timezone.utc)
+
     first = repository.save_flow(
-        ticker="IBIT", net_flow=100, observed_at=observed_at
+        ticker="IBIT",
+        net_flow=100,
+        observed_at=observed_at,
     )
     second = repository.save_flow(
-        ticker="IBIT", net_flow=200, observed_at=observed_at
+        ticker="IBIT",
+        net_flow=200,
+        observed_at=observed_at,
     )
+
     assert first.id == second.id
     assert second.net_flow == 200
 
 
 def test_btc_and_eth_records(repository):
     observed_at = datetime.now(timezone.utc)
+
     btc = repository.save_flow(
-        ticker="IBIT", asset_symbol="BTC",
-        net_flow=100, observed_at=observed_at,
+        ticker="IBIT",
+        asset_symbol="BTC",
+        net_flow=100,
+        observed_at=observed_at,
     )
     eth = repository.save_flow(
-        ticker="ETHA", asset_symbol="ETH",
-        net_flow=200, observed_at=observed_at,
+        ticker="ETHA",
+        asset_symbol="ETH",
+        net_flow=200,
+        observed_at=observed_at,
     )
+
     assert btc.ticker == "IBIT"
     assert eth.ticker == "ETHA"
 
 
 def test_get_history_with_date_filters(repository, session):
     now = datetime.now(timezone.utc)
+
     for days, flow in [(2, 100), (1, 200), (0, 300)]:
         repository.save_flow(
             ticker="IBIT",
             net_flow=flow,
             observed_at=now - timedelta(days=days),
         )
+
     session.flush()
 
     records = repository.get_flow_history(
@@ -100,11 +114,14 @@ def test_get_history_with_date_filters(repository, session):
         start=now - timedelta(days=1),
         end=now,
     )
+
     assert len(records) == 2
 
     latest_time = records[0].observed_at
+
     if latest_time.tzinfo is None:
         latest_time = latest_time.replace(tzinfo=timezone.utc)
+
     assert latest_time == now
 
 
@@ -113,9 +130,12 @@ def test_get_history_limit(repository):
         repository.save_flow(
             ticker="IBIT",
             net_flow=index * 100,
-            observed_at=datetime.now(timezone.utc)
-            + timedelta(seconds=index),
+            observed_at=(
+                datetime.now(timezone.utc)
+                + timedelta(seconds=index)
+            ),
         )
+
     assert len(repository.get_flow_history("IBIT", limit=2)) == 2
 
 
@@ -131,7 +151,10 @@ def test_missing_required_fields(repository):
 
 def test_invalid_observed_at(repository):
     with pytest.raises((ValueError, TypeError)):
-        repository.save_flow(ticker="IBIT", observed_at="invalid-date")
+        repository.save_flow(
+            ticker="IBIT",
+            observed_at="invalid-date",
+        )
 
 
 def test_invalid_history_limit(repository):
@@ -141,13 +164,16 @@ def test_invalid_history_limit(repository):
 
 def test_farside_parse_positive_flow(session):
     collector = FarsideETFCollector(session)
+
     html = """
     <table>
         <tr><th>Date</th><th>Fund</th><th>Total</th></tr>
         <tr><td>14 Dec 2026</td><td>100.5</td><td>250.5</td></tr>
     </table>
     """
+
     records = collector._parse_rows(html, "BTC")
+
     assert len(records) == 1
     assert records[0]["asset_symbol"] == "BTC"
     assert records[0]["net_flow"] == 250_500_000
@@ -157,13 +183,16 @@ def test_farside_parse_positive_flow(session):
 
 def test_farside_parse_negative_flow(session):
     collector = FarsideETFCollector(session)
+
     html = """
     <table>
         <tr><th>Date</th><th>Fund</th><th>Total</th></tr>
         <tr><td>14 Dec 2026</td><td>-10.5</td><td>-25.5</td></tr>
     </table>
     """
+
     records = collector._parse_rows(html, "ETH")
+
     assert len(records) == 1
     assert records[0]["net_flow"] == -25_500_000
     assert records[0]["inflow"] == 0
@@ -172,24 +201,28 @@ def test_farside_parse_negative_flow(session):
 
 def test_farside_missing_flow_is_not_zero(session):
     collector = FarsideETFCollector(session)
+
     html = """
     <table>
         <tr><th>Date</th><th>Fund</th><th>Total</th></tr>
         <tr><td>14 Dec 2026</td><td>10.5</td><td>—</td></tr>
     </table>
     """
+
     with pytest.raises(ValueError):
         collector._parse_rows(html, "BTC")
 
 
 def test_farside_invalid_date_is_ignored(session):
     collector = FarsideETFCollector(session)
+
     html = """
     <table>
         <tr><th>Date</th><th>Fund</th><th>Total</th></tr>
         <tr><td>Invalid Date</td><td>10.5</td><td>20.5</td></tr>
     </table>
     """
+
     with pytest.raises(ValueError):
         collector._parse_rows(html, "BTC")
 
@@ -203,6 +236,7 @@ def test_farside_collect_persists_btc_and_eth(session):
         <tr><td>14 Dec 2026</td><td>100</td><td>150</td></tr>
     </table>
     """
+
     eth_html = """
     <table>
         <tr><th>Date</th><th>Fund</th><th>Total</th></tr>
@@ -211,10 +245,12 @@ def test_farside_collect_persists_btc_and_eth(session):
     """
 
     def fake_fetch(url):
-        if url.endswith("/BTC/"):
+        if url == "https://farside.co.uk/bitcoin-etf-flow-all-data/":
             return btc_html
-        if url.endswith("/ETH/"):
+
+        if url == "https://farside.co.uk/ethereum-etf-flow-all-data/":
             return eth_html
+
         raise AssertionError(f"Unexpected URL: {url}")
 
     collector._fetch_html = fake_fetch
@@ -230,8 +266,10 @@ def test_farside_collect_persists_btc_and_eth(session):
 
     assert len(btc) == 1
     assert len(eth) == 1
+
     assert btc[0].net_flow == 150_000_000
     assert eth[0].net_flow == -30_000_000
+
     assert btc[0].source_id is not None
     assert eth[0].source_id is not None
 
@@ -253,14 +291,25 @@ def test_farside_live_fetch_and_database_persistence(session):
         ("ETH", "ETH-SPOT-TOTAL"),
     ):
         saved_count = result["records_saved"][asset]
-        records = collector.repository.get_flow_history(ticker, limit=1000)
+
+        records = collector.repository.get_flow_history(
+            ticker,
+            limit=1000,
+        )
 
         assert saved_count > 0
         assert len(records) == saved_count
         assert all(record.source_id is not None for record in records)
 
-        observed_dates = [record.observed_at.date() for record in records]
-        assert observed_dates == sorted(observed_dates, reverse=True)
+        observed_dates = [
+            record.observed_at.date()
+            for record in records
+        ]
+
+        assert observed_dates == sorted(
+            observed_dates,
+            reverse=True,
+        )
         assert len(observed_dates) == len(set(observed_dates))
 
         for record in records:

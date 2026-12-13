@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from src.database.base import Base
 from src.database.models import DataSource
 from src.database.repositories.etf import EtfFlowRepository
+from src.data_sources.farside import FarsideETFCollector
 
 
 @pytest.fixture
@@ -41,6 +42,10 @@ def source(session):
     session.flush()
     return item
 
+
+# --------------------------------------------------
+# ETF Repository Tests
+# --------------------------------------------------
 
 def test_save_flow(repository, source):
     record = repository.save_flow(
@@ -138,7 +143,8 @@ def test_get_history_limit(repository):
         repository.save_flow(
             ticker="IBIT",
             net_flow=index * 100,
-            observed_at=datetime.now(timezone.utc) + timedelta(seconds=index),
+            observed_at=datetime.now(timezone.utc)
+            + timedelta(seconds=index),
         )
 
     records = repository.get_flow_history("IBIT", limit=2)
@@ -166,3 +172,174 @@ def test_invalid_observed_at(repository):
 def test_invalid_history_limit(repository):
     with pytest.raises((ValueError, TypeError)):
         repository.get_flow_history("IBIT", limit=0)
+
+
+# --------------------------------------------------
+# Farside Collector Parsing Tests
+# --------------------------------------------------
+
+def test_farside_parse_positive_flow(session):
+    collector = FarsideETFCollector(session)
+
+    html = """
+    <table>
+        <tr>
+            <th>Date</th>
+            <th>Fund</th>
+            <th>Total</th>
+        </tr>
+        <tr>
+            <td>14 Dec 2026</td>
+            <td>100.5</td>
+            <td>250.5</td>
+        </tr>
+    </table>
+    """
+
+    records = collector._parse_rows(html, "BTC")
+
+    assert len(records) == 1
+    assert records[0]["asset_symbol"] == "BTC"
+    assert records[0]["net_flow"] == 250_500_000
+    assert records[0]["inflow"] == 250_500_000
+    assert records[0]["outflow"] == 0
+
+
+def test_farside_parse_negative_flow(session):
+    collector = FarsideETFCollector(session)
+
+    html = """
+    <table>
+        <tr>
+            <th>Date</th>
+            <th>Fund</th>
+            <th>Total</th>
+        </tr>
+        <tr>
+            <td>14 Dec 2026</td>
+            <td>-10.5</td>
+            <td>-25.5</td>
+        </tr>
+    </table>
+    """
+
+    records = collector._parse_rows(html, "ETH")
+
+    assert len(records) == 1
+    assert records[0]["net_flow"] == -25_500_000
+    assert records[0]["inflow"] == 0
+    assert records[0]["outflow"] == 25_500_000
+
+
+def test_farside_missing_flow_is_not_zero(session):
+    collector = FarsideETFCollector(session)
+
+    html = """
+    <table>
+        <tr>
+            <th>Date</th>
+            <th>Fund</th>
+            <th>Total</th>
+        </tr>
+        <tr>
+            <td>14 Dec 2026</td>
+            <td>10.5</td>
+            <td>—</td>
+        </tr>
+    </table>
+    """
+
+    with pytest.raises(ValueError):
+        collector._parse_rows(html, "BTC")
+
+
+def test_farside_invalid_date_is_ignored(session):
+    collector = FarsideETFCollector(session)
+
+    html = """
+    <table>
+        <tr>
+            <th>Date</th>
+            <th>Fund</th>
+            <th>Total</th>
+        </tr>
+        <tr>
+            <td>Invalid Date</td>
+            <td>10.5</td>
+            <td>20.5</td>
+        </tr>
+    </table>
+    """
+
+    with pytest.raises(ValueError):
+        collector._parse_rows(html, "BTC")
+
+
+# --------------------------------------------------
+# Farside Collector Database Integration Test
+# --------------------------------------------------
+
+def test_farside_collect_persists_btc_and_eth(session):
+    collector = FarsideETFCollector(session)
+
+    btc_html = """
+    <table>
+        <tr>
+            <th>Date</th>
+            <th>Fund</th>
+            <th>Total</th>
+        </tr>
+        <tr>
+            <td>14 Dec 2026</td>
+            <td>100</td>
+            <td>150</td>
+        </tr>
+    </table>
+    """
+
+    eth_html = """
+    <table>
+        <tr>
+            <th>Date</th>
+            <th>Fund</th>
+            <th>Total</th>
+        </tr>
+        <tr>
+            <td>14 Dec 2026</td>
+            <td>-20</td>
+            <td>-30</td>
+        </tr>
+    </table>
+    """
+
+    def fake_fetch(url):
+        if url.endswith("/BTC/"):
+            return btc_html
+        if url.endswith("/ETH/"):
+            return eth_html
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    collector._fetch_html = fake_fetch
+
+    result = collector.collect()
+
+    assert result["status"] == "success"
+    assert result["records_saved"]["BTC"] == 1
+    assert result["records_saved"]["ETH"] == 1
+    assert result["total_records"] == 2
+
+    btc_records = collector.repository.get_flow_history(
+        "BTC-SPOT-TOTAL"
+    )
+    eth_records = collector.repository.get_flow_history(
+        "ETH-SPOT-TOTAL"
+    )
+
+    assert len(btc_records) == 1
+    assert len(eth_records) == 1
+
+    assert btc_records[0].net_flow == 150_000_000
+    assert eth_records[0].net_flow == -30_000_000
+
+    assert btc_records[0].source_id is not None
+    assert eth_records[0].source_id is not None

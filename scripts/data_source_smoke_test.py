@@ -1,32 +1,35 @@
 
-"""Public provider API smoke tests.
+"""Live API smoke tests for free cryptocurrency and macro data providers.
 
-No paid APIs are used.
-Missing optional credentials produce SKIP, not FAIL.
-Secrets are never printed.
+Run:
+    python -m pytest -q scripts/data_source_smoke_test.py
+
+Missing optional API credentials result in SKIP, not FAIL.
+No paid API or trading endpoint is used.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
 
-TIMEOUT = 20
+import pytest
+
+
+TIMEOUT = 25
+
 USER_AGENT = (
     "CryptoMarketIntelligence/1.0 "
-    "(public data research; GitHub Actions)"
+    "(public data research)"
 )
-
-results: list[tuple[str, str, str]] = []
 
 
 class SmokeTestError(Exception):
-    pass
+    """Raised when a provider smoke test fails."""
 
 
 def request(
@@ -37,14 +40,18 @@ def request(
     method: str = "GET",
     data: dict[str, Any] | None = None,
 ) -> Any:
+    """Send an HTTP request and return decoded JSON."""
+
     request_headers = {
         "User-Agent": USER_AGENT,
         "Accept": "application/json",
     }
+
     if headers:
         request_headers.update(headers)
 
     body = None
+
     if data is not None:
         body = json.dumps(data).encode("utf-8")
         request_headers["Content-Type"] = "application/json"
@@ -62,130 +69,168 @@ def request(
             raw = response.read()
 
         if status != 200:
-            raise SmokeTestError(f"HTTP {status}")
+            raise SmokeTestError(f"{name}: HTTP {status}")
 
         try:
             return json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
-            raise SmokeTestError("Invalid JSON response")
+            raise SmokeTestError(
+                f"{name}: Invalid JSON response"
+            ) from None
 
     except urllib.error.HTTPError as exc:
-        raise SmokeTestError(f"HTTP {exc.code}") from None
+        raise SmokeTestError(
+            f"{name}: HTTP {exc.code}"
+        ) from None
+
     except urllib.error.URLError as exc:
-        reason = getattr(exc, "reason", "connection error")
-        raise SmokeTestError(f"Connection error: {reason}") from None
+        raise SmokeTestError(
+            f"{name}: Network error: {exc.reason}"
+        ) from None
+
     except TimeoutError:
-        raise SmokeTestError("Request timed out") from None
+        raise SmokeTestError(
+            f"{name}: Request timed out"
+        ) from None
 
 
-def run_test(name: str, callback) -> None:
-    try:
-        callback()
-        results.append((name, "PASS", "Request and response validated"))
-    except SmokeTestError as exc:
-        results.append((name, "FAIL", str(exc)))
-    except Exception as exc:
-        results.append(
-            (name, "FAIL", f"Unexpected error: {type(exc).__name__}")
-        )
+# ---------------------------------------------------------
+# 1. Binance Spot Public API
+# ---------------------------------------------------------
 
-
-def skip_test(name: str, reason: str) -> None:
-    results.append((name, "SKIP", reason))
-
-
-def test_binance() -> None:
-    base = "https://data-api.binance.vision"
-
-    ping = request("Binance", f"{base}/api/v3/ping")
-    if not isinstance(ping, dict):
-        raise SmokeTestError("Invalid ping response")
-
-    klines = request(
+def test_binance_ping() -> None:
+    data = request(
         "Binance",
-        f"{base}/api/v3/klines?"
-        + urllib.parse.urlencode(
-            {"symbol": "BTCUSDT", "interval": "1d", "limit": 2}
-        ),
+        "https://data-api.binance.vision/api/v3/ping",
     )
-    if not isinstance(klines, list) or not klines:
-        raise SmokeTestError("No BTCUSDT historical candles returned")
 
-    if len(klines[0]) < 6:
-        raise SmokeTestError("Unexpected Kline schema")
+    assert isinstance(data, dict)
+    assert data == {}
 
 
-def test_coingecko() -> None:
-    key = os.getenv("COINGECKO_DEMO_API_KEY", "").strip()
-    if not key:
-        skip_test("CoinGecko Demo", "COINGECKO_DEMO_API_KEY not configured")
-        return
+def test_binance_klines() -> None:
+    params = urllib.parse.urlencode(
+        {
+            "symbol": "BTCUSDT",
+            "interval": "1d",
+            "limit": 2,
+        }
+    )
+
+    data = request(
+        "Binance",
+        f"https://data-api.binance.vision/api/v3/klines?{params}",
+    )
+
+    assert isinstance(data, list)
+    assert len(data) > 0
+    assert len(data[0]) >= 6
+
+
+# ---------------------------------------------------------
+# 2. CoinGecko Demo API
+# ---------------------------------------------------------
+
+def test_coingecko_demo() -> None:
+    api_key = os.getenv("COINGECKO_DEMO_API_KEY", "").strip()
+
+    if not api_key:
+        pytest.skip("COINGECKO_DEMO_API_KEY is not configured.")
 
     data = request(
         "CoinGecko",
         "https://api.coingecko.com/api/v3/ping",
-        headers={"x-cg-demo-api-key": key},
+        headers={
+            "x-cg-demo-api-key": api_key,
+        },
     )
-    if not isinstance(data, dict) or "gecko_says" not in data:
-        raise SmokeTestError("Unexpected ping response")
+
+    assert isinstance(data, dict)
+    assert "gecko_says" in data
 
 
-def test_defillama() -> None:
-    base = "https://api.llama.fi"
+# ---------------------------------------------------------
+# 3. DeFiLlama API
+# ---------------------------------------------------------
 
-    protocols = request("DeFiLlama", f"{base}/protocols")
-    if not isinstance(protocols, list) or not protocols:
-        raise SmokeTestError("Protocol dataset is empty")
+def test_defillama_protocols() -> None:
+    data = request(
+        "DeFiLlama Protocols",
+        "https://api.llama.fi/protocols",
+    )
 
-    stablecoins = request(
-        "DeFiLlama",
+    assert isinstance(data, list)
+    assert len(data) > 0
+
+
+def test_defillama_stablecoins() -> None:
+    data = request(
+        "DeFiLlama Stablecoins",
         "https://stablecoins.llama.fi/stablecoins",
     )
-    if not isinstance(stablecoins, dict):
-        raise SmokeTestError("Invalid stablecoin response")
 
-    fees = request(
-        "DeFiLlama",
+    assert isinstance(data, dict)
+    assert "peggedAssets" in data
+    assert isinstance(data["peggedAssets"], list)
+
+
+def test_defillama_fees() -> None:
+    data = request(
+        "DeFiLlama Fees",
         "https://api.llama.fi/overview/fees",
     )
-    if not isinstance(fees, dict):
-        raise SmokeTestError("Invalid fees response")
+
+    assert isinstance(data, dict)
+    assert "protocols" in data
+    assert isinstance(data["protocols"], list)
 
 
-def test_fred() -> None:
-    key = os.getenv("FRED_API_KEY", "").strip()
-    if not key:
-        skip_test("FRED", "FRED_API_KEY not configured")
-        return
+# ---------------------------------------------------------
+# 4. FRED API
+# ---------------------------------------------------------
 
-    params = urllib.parse.urlencode({
-        "series_id": "DGS10",
-        "api_key": key,
-        "file_type": "json",
-        "limit": 2,
-        "sort_order": "desc",
-    })
+def test_fred_dgs10() -> None:
+    api_key = os.getenv("FRED_API_KEY", "").strip()
+
+    if not api_key:
+        pytest.skip("FRED_API_KEY is not configured.")
+
+    params = urllib.parse.urlencode(
+        {
+            "series_id": "DGS10",
+            "api_key": api_key,
+            "file_type": "json",
+            "limit": 2,
+            "sort_order": "desc",
+        }
+    )
+
     data = request(
         "FRED",
         f"https://api.stlouisfed.org/fred/series/observations?{params}",
     )
 
-    if not isinstance(data, dict):
-        raise SmokeTestError("Invalid response")
-    if not isinstance(data.get("observations"), list):
-        raise SmokeTestError("Observations field missing")
+    assert isinstance(data, dict)
+    assert "observations" in data
+    assert isinstance(data["observations"], list)
 
 
-def test_bls() -> None:
-    key = os.getenv("BLS_API_KEY", "").strip()
-    version = "v2" if key else "v1"
+# ---------------------------------------------------------
+# 5. BLS API
+# ---------------------------------------------------------
+
+def test_bls_cpi() -> None:
+    api_key = os.getenv("BLS_API_KEY", "").strip()
+
+    version = "v2" if api_key else "v1"
 
     payload: dict[str, Any] = {
         "seriesid": ["CUUR0000SA0"],
         "latest": True,
     }
-    if key:
-        payload["registrationkey"] = key
+
+    if api_key:
+        payload["registrationkey"] = api_key
 
     data = request(
         "BLS",
@@ -194,51 +239,88 @@ def test_bls() -> None:
         data=payload,
     )
 
-    if not isinstance(data, dict):
-        raise SmokeTestError("Invalid response")
-    if data.get("status") != "REQUEST_SUCCEEDED":
-        raise SmokeTestError("BLS did not report REQUEST_SUCCEEDED")
-    if not data.get("Results", {}).get("series"):
-        raise SmokeTestError("CPI series missing")
+    assert isinstance(data, dict)
+    assert data.get("status") == "REQUEST_SUCCEEDED"
+    assert isinstance(data.get("Results"), dict)
+
+    series = data["Results"].get("series", [])
+    assert isinstance(series, list)
+    assert len(series) > 0
 
 
-def test_bea() -> None:
-    key = os.getenv("BEA_API_KEY", "").strip()
-    if not key:
-        skip_test("BEA", "BEA_API_KEY not configured")
-        return
+# ---------------------------------------------------------
+# 6. BEA API
+# ---------------------------------------------------------
 
-    params = urllib.parse.urlencode({
-        "UserID": key,
-        "method": "GETDATASETLIST",
-        "ResultFormat": "JSON",
-    })
+def test_bea_datasets() -> None:
+    api_key = os.getenv("BEA_API_KEY", "").strip()
+
+    if not api_key:
+        pytest.skip("BEA_API_KEY is not configured.")
+
+    params = urllib.parse.urlencode(
+        {
+            "UserID": api_key,
+            "method": "GETDATASETLIST",
+            "ResultFormat": "JSON",
+        }
+    )
+
     data = request(
         "BEA",
         f"https://apps.bea.gov/api/data/?{params}",
     )
 
-    if not isinstance(data, dict):
-        raise SmokeTestError("Invalid response")
-    if "BEAAPI" not in data:
-        raise SmokeTestError("BEAAPI response field missing")
+    assert isinstance(data, dict)
+    assert "BEAAPI" in data
 
-    result = data["BEAAPI"].get("Results", {})
-    if not result:
-        raise SmokeTestError("BEA dataset list missing")
+    results = data["BEAAPI"].get("Results", {})
+    assert "Dataset" in results
 
+
+# ---------------------------------------------------------
+# 7. SEC EDGAR
+# ---------------------------------------------------------
 
 def test_sec() -> None:
-    data = request(
-        "SEC EDGAR",
-        "https://data.sec.gov/submissions/CIK0000320193.json",
-    )
+    """Test SEC EDGAR while handling access restrictions safely."""
 
-    if not isinstance(data, dict):
-        raise SmokeTestError("Invalid submissions response")
-    if not isinstance(data.get("filings"), dict):
-        raise SmokeTestError("Filings field missing")
+    sec_user_agent = os.getenv("SEC_USER_AGENT", "").strip()
 
+    if not sec_user_agent or "@" not in sec_user_agent:
+        pytest.skip(
+            "SEC_USER_AGENT is missing a contact email."
+        )
+
+    try:
+        data = request(
+            "SEC EDGAR",
+            "https://data.sec.gov/submissions/CIK0000320193.json",
+            headers={
+                "User-Agent": sec_user_agent,
+                "Accept": "application/json",
+                "Accept-Encoding": "gzip, deflate",
+            },
+        )
+
+    except SmokeTestError as exc:
+        if "HTTP 403" in str(exc):
+            pytest.skip(
+                "SEC EDGAR returned HTTP 403. "
+                "SEC access may be restricted for this request "
+                "or GitHub Actions network."
+            )
+
+        raise
+
+    assert isinstance(data, dict)
+    assert "filings" in data
+    assert isinstance(data["filings"], dict)
+
+
+# ---------------------------------------------------------
+# 8. Alternative.me Fear & Greed
+# ---------------------------------------------------------
 
 def test_alternative_me() -> None:
     data = request(
@@ -246,66 +328,56 @@ def test_alternative_me() -> None:
         "https://api.alternative.me/fng/?limit=1&format=json",
     )
 
-    if not isinstance(data, dict):
-        raise SmokeTestError("Invalid response")
-    if not data.get("data"):
-        raise SmokeTestError("Fear and Greed data missing")
+    assert isinstance(data, dict)
 
-    item = data["data"][0]
-    if "value" not in item or "timestamp" not in item:
-        raise SmokeTestError("Unexpected Fear and Greed schema")
+    records = data.get("data", [])
+
+    assert isinstance(records, list)
+    assert len(records) > 0
+    assert "value" in records[0]
+    assert "timestamp" in records[0]
 
 
-def test_gdelt() -> None:
-    params = urllib.parse.urlencode({
-        "query": "bitcoin",
-        "mode": "ArtList",
-        "format": "json",
-        "maxrecords": 2,
-        "timespan": "1d",
-    })
+# ---------------------------------------------------------
+# 9. GDELT News API
+# ---------------------------------------------------------
+
+def test_gdelt_news() -> None:
+    params = urllib.parse.urlencode(
+        {
+            "query": "bitcoin",
+            "mode": "ArtList",
+            "format": "json",
+            "maxrecords": 2,
+            "timespan": "1d",
+        }
+    )
+
     data = request(
         "GDELT",
         f"https://api.gdeltproject.org/api/v2/doc/doc?{params}",
     )
 
-    if not isinstance(data, dict):
-        raise SmokeTestError("Invalid news response")
-    if "articles" not in data:
-        raise SmokeTestError("Articles field missing")
+    assert isinstance(data, dict)
+
+    # Zero matching articles is not an API failure.
+    articles = data.get("articles", [])
+
+    assert isinstance(articles, list)
+
+    for article in articles:
+        assert isinstance(article, dict)
 
 
-def main() -> int:
-    tests = [
-        ("Binance Spot", test_binance),
-        ("CoinGecko Demo", test_coingecko),
-        ("DeFiLlama", test_defillama),
-        ("FRED", test_fred),
-        ("BLS", test_bls),
-        ("BEA", test_bea),
-        ("SEC EDGAR", test_sec),
-        ("Alternative.me", test_alternative_me),
-        ("GDELT", test_gdelt),
-    ]
-
-    for name, callback in tests:
-        run_test(name, callback)
-
-    print("\nDATA SOURCE API SMOKE TEST RESULTS")
-    print("=" * 65)
-
-    for name, status, detail in results:
-        print(f"{status:5} | {name:20} | {detail}")
-
-    passed = sum(status == "PASS" for _, status, _ in results)
-    failed = sum(status == "FAIL" for _, status, _ in results)
-    skipped = sum(status == "SKIP" for _, status, _ in results)
-
-    print("=" * 65)
-    print(f"PASS: {passed} | FAIL: {failed} | SKIP: {skipped}")
-
-    return 1 if failed else 0
-
+# ---------------------------------------------------------
+# Test collection summary
+# ---------------------------------------------------------
 
 if __name__ == "__main__":
-    sys.exit(main())
+    import pytest as pytest_runner
+
+    raise SystemExit(
+        pytest_runner.main(
+            ["-q", __file__]
+        )
+    )

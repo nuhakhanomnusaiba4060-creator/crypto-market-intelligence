@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -11,6 +12,9 @@ import pytest
 
 
 TIMEOUT = 25
+MAX_GDELT_RETRIES = 1
+DEFAULT_RETRY_WAIT = 30
+MAX_RETRY_WAIT = 120
 
 USER_AGENT = (
     "CryptoMarketIntelligence/1.0 "
@@ -29,8 +33,10 @@ def request(
     headers: dict[str, str] | None = None,
     method: str = "GET",
     data: dict[str, Any] | None = None,
+    retry_429: bool = False,
+    max_retries: int = 1,
 ) -> Any:
-    """Send an HTTP request and return decoded JSON."""
+    """Send an HTTP request with optional limited HTTP 429 retry."""
 
     request_headers = {
         "User-Agent": USER_AGENT,
@@ -46,51 +52,77 @@ def request(
         body = json.dumps(data).encode("utf-8")
         request_headers["Content-Type"] = "application/json"
 
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers=request_headers,
-        method=method,
-    )
+    attempts = max_retries + 1 if retry_429 else 1
 
-    try:
-        with urllib.request.urlopen(
-            req,
-            timeout=TIMEOUT,
-        ) as response:
-            status = response.status
-            raw = response.read()
-
-        if status != 200:
-            raise SmokeTestError(
-                f"{name}: HTTP {status}"
-            )
+    for attempt in range(attempts):
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers=request_headers,
+            method=method,
+        )
 
         try:
-            return json.loads(raw.decode("utf-8"))
+            with urllib.request.urlopen(
+                req,
+                timeout=TIMEOUT,
+            ) as response:
+                status = response.status
+                raw = response.read()
 
-        except (
-            UnicodeDecodeError,
-            json.JSONDecodeError,
-        ):
+            if status != 200:
+                raise SmokeTestError(
+                    f"{name}: HTTP {status}"
+                )
+
+            try:
+                return json.loads(raw.decode("utf-8"))
+
+            except (
+                UnicodeDecodeError,
+                json.JSONDecodeError,
+            ):
+                raise SmokeTestError(
+                    f"{name}: Invalid JSON response"
+                ) from None
+
+        except urllib.error.HTTPError as exc:
+            if (
+                exc.code == 429
+                and attempt < attempts - 1
+            ):
+                retry_after = exc.headers.get(
+                    "Retry-After"
+                )
+
+                try:
+                    wait_seconds = min(
+                        max(float(retry_after), 1),
+                        MAX_RETRY_WAIT,
+                    )
+                except (TypeError, ValueError):
+                    wait_seconds = DEFAULT_RETRY_WAIT
+
+                time.sleep(wait_seconds)
+                continue
+
             raise SmokeTestError(
-                f"{name}: Invalid JSON response"
+                f"{name}: HTTP {exc.code}"
             ) from None
 
-    except urllib.error.HTTPError as exc:
-        raise SmokeTestError(
-            f"{name}: HTTP {exc.code}"
-        ) from None
+        except urllib.error.URLError as exc:
+            raise SmokeTestError(
+                f"{name}: Connection error: {exc.reason}"
+            ) from None
 
-    except urllib.error.URLError as exc:
-        raise SmokeTestError(
-            f"{name}: Connection error: {exc.reason}"
-        ) from None
+        except TimeoutError:
+            raise SmokeTestError(
+                f"{name}: Request timed out"
+            ) from None
 
-    except TimeoutError:
-        raise SmokeTestError(
-            f"{name}: Request timed out"
-        ) from None
+    raise SmokeTestError(
+        f"{name}: Request failed after retries"
+    )
 
 
 def test_binance_ping() -> None:
@@ -249,7 +281,10 @@ def test_bls_cpi() -> None:
     )
 
     assert data.get("status") == "REQUEST_SUCCEEDED"
-    assert isinstance(data.get("Results", {}).get("series"), list)
+    assert isinstance(
+        data.get("Results", {}).get("series"),
+        list,
+    )
 
 
 def test_bea_datasets() -> None:
@@ -343,7 +378,7 @@ def test_alternative_me() -> None:
 
 
 def test_gdelt_news() -> None:
-    """Test GDELT news intelligence endpoint."""
+    """Test GDELT news API with limited rate-limit retry."""
 
     url = (
         "https://api.gdeltproject.org/api/v2/doc/doc"
@@ -358,12 +393,14 @@ def test_gdelt_news() -> None:
         data = request(
             "GDELT News",
             url,
+            retry_429=True,
+            max_retries=MAX_GDELT_RETRIES,
         )
 
     except SmokeTestError as exc:
         if "HTTP 429" in str(exc):
             pytest.skip(
-                "GDELT rate limit reached (HTTP 429)."
+                "GDELT rate limit persists after one retry."
             )
 
         raise

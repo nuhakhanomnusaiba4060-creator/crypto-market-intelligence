@@ -970,3 +970,64 @@ No provider is marked PRODUCTION_READY solely because its documentation exists.
 
 Current task status:
 IN PROGRESS
+
+## News Intelligence — Fallback Source Architecture
+
+### 1. Primary Source
+
+| Source | Endpoint | Purpose | Status |
+|---|---|---|---|
+| GDELT DOC 2.0 | https://api.gdeltproject.org/api/v2/doc/doc | Global news discovery | Rate limited; retry enabled |
+
+### 2. RSS Fallback Sources
+
+| Source | RSS Endpoint | Coverage | Status |
+|---|---|---|---|
+| CoinDesk | https://www.coindesk.com/arc/outboundfeeds/rss/ | General crypto news | Pending smoke test |
+| Cointelegraph | https://cointelegraph.com/rss | Crypto market and regulation | Pending smoke test |
+| Decrypt | https://decrypt.co/feed | Crypto, blockchain and Web3 | Pending smoke test |
+| Ethereum Foundation | https://blog.ethereum.org/en/feed.xml | Official Ethereum updates | Pending smoke test |
+| Bitcoin Magazine | https://bitcoinmagazine.com/feed | Bitcoin news and research | Pending smoke test |
+
+### 3. Fallback Rules
+
+1. GDELT remains the primary global news discovery source.
+2. RSS feeds operate as independent fallback sources.
+3. GDELT HTTP 429 must not stop RSS collection.
+4. One RSS source failure must not stop other RSS sources.
+5. Each source must have independent error handling.
+6. Duplicate articles must be detected using canonical URL and normalized title.
+7. Every article must preserve its original publisher, URL and publication timestamp.
+8. Missing publication timestamps must not be fabricated.
+9. Collection time must be stored separately from publication time.
+10. News impact must not be determined from a single headline or source.
+
+### 4. News Validation Rules
+
+- Validate RSS/XML structure before processing.
+- Reject malformed or empty feed responses.
+- Preserve source attribution.
+- Detect duplicate articles.
+- Check article freshness.
+- Classify news by topic and event type.
+- Cross-verify important events across independent sources.
+- Distinguish official project announcements from third-party reporting.
+- Never treat unverified news as confirmed fact.
+
+### 5. Licensing and Usage
+
+- Public RSS availability does not automatically grant unrestricted republication rights.
+- Respect publisher terms and attribution requirements.
+- Store only the information required for research and monitoring.
+- Avoid copying full copyrighted articles.
+
+### 6. Verification Status
+
+- GDELT: API previously passed; current test rate-limited.
+- CoinDesk: Pending live smoke test.
+- Cointelegraph: Pending live smoke test.
+- Decrypt: Pending live smoke test.
+- Ethereum Foundation: Pending live smoke test.
+- Bitcoin Magazine: Pending live smoke test.
+
+No RSS source is considered production-verified until its live response and content structure pass testing.

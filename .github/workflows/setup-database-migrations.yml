@@ -11,10 +11,11 @@ jobs:
   database-migrations:
     name: Configure and Validate Alembic
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     env:
       DATABASE_URL: sqlite:///./migration_validation.db
+      PYTHONPATH: .
 
     steps:
       - name: Configure Git SHA-256
@@ -35,6 +36,7 @@ jobs:
 
       - name: Install Dependencies
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
 
@@ -42,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ ! -f alembic.ini ]; then
+          if [ ! -f alembic/env.py ]; then
             python -m alembic init alembic
           fi
 
@@ -50,6 +52,8 @@ jobs:
 
       - name: Configure Alembic
         run: |
+          set -euo pipefail
+
           cat > alembic.ini <<'EOF'
           [alembic]
           script_location = %(here)s/alembic
@@ -71,7 +75,6 @@ jobs:
           from src.database import Base
           import src.database.models  # noqa: F401
 
-
           config = context.config
 
           database_url = os.getenv("DATABASE_URL")
@@ -86,8 +89,6 @@ jobs:
 
 
           def run_migrations_offline() -> None:
-              """Run migrations without creating a database connection."""
-
               url = config.get_main_option("sqlalchemy.url")
 
               context.configure(
@@ -103,25 +104,24 @@ jobs:
 
 
           def run_migrations_online() -> None:
-              """Run migrations using a live database connection."""
-
               connectable = engine_from_config(
                   config.get_section(config.config_ini_section) or {},
                   prefix="sqlalchemy.",
                   poolclass=pool.NullPool,
               )
 
-              with connectable.connect() as connection:
-                  context.configure(
-                      connection=connection,
-                      target_metadata=target_metadata,
-                      compare_type=True,
-                  )
+              try:
+                  with connectable.connect() as connection:
+                      context.configure(
+                          connection=connection,
+                          target_metadata=target_metadata,
+                          compare_type=True,
+                      )
 
-                  with context.begin_transaction():
-                      context.run_migrations()
-
-              connectable.dispose()
+                      with context.begin_transaction():
+                          context.run_migrations()
+              finally:
+                  connectable.dispose()
 
 
           if context.is_offline_mode():
@@ -130,26 +130,86 @@ jobs:
               run_migrations_online()
           PY
 
+      - name: Verify ORM Model Registration
+        run: |
+          python - <<'PY'
+          from src.database import Base
+          import src.database.models
+
+          expected = {
+              "assets",
+              "data_sources",
+              "market_data",
+              "news",
+              "onchain_metrics",
+              "macro_data",
+              "market_snapshots",
+              "stablecoin_metrics",
+              "defi_metrics",
+              "exchange_flows",
+              "macro_metrics",
+              "etf_flows",
+              "sentiment_metrics",
+              "cycle_metrics",
+              "news_articles",
+              "risk_assessments",
+              "market_signals",
+              "collection_logs",
+              "data_quality_logs",
+          }
+
+          actual = set(Base.metadata.tables)
+          missing = expected - actual
+
+          if missing:
+              raise SystemExit(
+                  f"Missing ORM models: {sorted(missing)}"
+              )
+
+          print("ORM model registration: PASS")
+          print(f"Project tables registered: {len(expected)}")
+          PY
+
       - name: Generate Initial Migration
         run: |
           set -euo pipefail
 
-          if ! find alembic/versions -maxdepth 1 -type f -name '*.py' ! -name '__init__.py' | grep -q .; then
-            python -m alembic revision --autogenerate -m "initial database schema"
+          if ! find alembic/versions \
+            -maxdepth 1 \
+            -type f \
+            -name '*.py' \
+            ! -name '__init__.py' | grep -q .; then
+
+            python -m alembic revision \
+              --autogenerate \
+              -m "initial database schema"
+
           else
-            echo "Existing migration detected; skipping initial generation."
+            echo "Existing Alembic revision detected."
+            echo "Skipping initial migration generation."
           fi
+
+      - name: Validate Migration History
+        run: |
+          set -euo pipefail
+
+          python -m alembic heads
+          python -m alembic history
 
       - name: Apply Database Migrations
         run: |
+          set -euo pipefail
           python -m alembic upgrade head
 
       - name: Validate Migration Against Models
         run: |
+          set -euo pipefail
           python -m alembic check
 
       - name: Test Database Schema
         run: |
+          set -euo pipefail
+
           python - <<'PY'
           from sqlalchemy import create_engine, inspect
 
@@ -164,11 +224,23 @@ jobs:
               "news",
               "onchain_metrics",
               "macro_data",
+              "market_snapshots",
+              "stablecoin_metrics",
+              "defi_metrics",
+              "exchange_flows",
+              "macro_metrics",
+              "etf_flows",
+              "sentiment_metrics",
+              "cycle_metrics",
+              "news_articles",
+              "risk_assessments",
+              "market_signals",
+              "collection_logs",
+              "data_quality_logs",
               "alembic_version",
           }
 
           actual_tables = set(inspect(engine).get_table_names())
-
           missing = expected_tables - actual_tables
 
           if missing:
@@ -176,14 +248,16 @@ jobs:
                   f"Missing database tables: {sorted(missing)}"
               )
 
-          print("Migration schema validation: PASS")
-          print("Tables:", ", ".join(sorted(actual_tables)))
+          print("Database schema validation: PASS")
+          print(f"Total tables verified: {len(expected_tables)}")
 
           engine.dispose()
           PY
 
-      - name: Test Migration Downgrade and Upgrade
+      - name: Test Migration Downgrade
         run: |
+          set -euo pipefail
+
           python -m alembic downgrade base
 
           python - <<'PY'
@@ -193,14 +267,44 @@ jobs:
               "sqlite:///./migration_validation.db"
           )
 
-          tables = set(inspect(engine).get_table_names())
+          project_tables = {
+              "assets",
+              "data_sources",
+              "market_data",
+              "news",
+              "onchain_metrics",
+              "macro_data",
+              "market_snapshots",
+              "stablecoin_metrics",
+              "defi_metrics",
+              "exchange_flows",
+              "macro_metrics",
+              "etf_flows",
+              "sentiment_metrics",
+              "cycle_metrics",
+              "news_articles",
+              "risk_assessments",
+              "market_signals",
+              "collection_logs",
+              "data_quality_logs",
+          }
 
-          if "assets" in tables:
-              raise SystemExit("Downgrade validation failed.")
+          actual = set(inspect(engine).get_table_names())
+          remaining = project_tables & actual
+
+          if remaining:
+              raise SystemExit(
+                  f"Downgrade failed. Tables remain: {sorted(remaining)}"
+              )
 
           print("Migration downgrade: PASS")
+
           engine.dispose()
           PY
+
+      - name: Test Migration Re-Upgrade
+        run: |
+          set -euo pipefail
 
           python -m alembic upgrade head
 
@@ -211,8 +315,6 @@ jobs:
               "sqlite:///./migration_validation.db"
           )
 
-          tables = set(inspect(engine).get_table_names())
-
           expected = {
               "assets",
               "data_sources",
@@ -220,27 +322,53 @@ jobs:
               "news",
               "onchain_metrics",
               "macro_data",
+              "market_snapshots",
+              "stablecoin_metrics",
+              "defi_metrics",
+              "exchange_flows",
+              "macro_metrics",
+              "etf_flows",
+              "sentiment_metrics",
+              "cycle_metrics",
+              "news_articles",
+              "risk_assessments",
+              "market_signals",
+              "collection_logs",
+              "data_quality_logs",
+              "alembic_version",
           }
 
-          if not expected.issubset(tables):
-              raise SystemExit("Upgrade validation failed.")
+          actual = set(inspect(engine).get_table_names())
+          missing = expected - actual
+
+          if missing:
+              raise SystemExit(
+                  f"Re-upgrade failed. Missing: {sorted(missing)}"
+              )
 
           print("Migration re-upgrade: PASS")
+          print(f"Total tables verified: {len(expected)}")
+
           engine.dispose()
           PY
 
       - name: Run Existing Test Suite
         run: |
+          set -euo pipefail
           python -m pytest -q
 
       - name: Check Dependencies
         run: |
+          set -euo pipefail
           python -m pip check
 
       - name: Commit Migration System
         run: |
+          set -euo pipefail
+
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
 
           git add alembic.ini alembic
 
@@ -248,5 +376,13 @@ jobs:
             echo "No migration changes to commit."
           else
             git commit -m "build: add Alembic database migration system"
-            git push origin HEAD:main
+
+            BRANCH="${GITHUB_REF#refs/heads/}"
+
+            if [ -z "$BRANCH" ]; then
+              echo "Cannot determine target branch."
+              exit 1
+            fi
+
+            git push origin "HEAD:${BRANCH}"
           fi

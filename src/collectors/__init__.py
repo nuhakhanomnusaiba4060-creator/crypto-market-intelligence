@@ -1,7 +1,6 @@
 
-"""Central collector registry for Crypto Market Intelligence."""
+"""Central collector registry and existing source integration."""
 
-from collections.abc import Callable
 from threading import RLock
 from typing import Any
 
@@ -54,17 +53,11 @@ class CollectorRegistry:
         if callable(method):
             return method(*args, **kwargs)
 
-        method = getattr(collector, "collect_all", None)
-        if callable(method):
-            return method(*args, **kwargs)
-
-        raise TypeError(f"Collector cannot be executed: {name}")
+        return collector.collect_all(*args, **kwargs)
 
     def unregister(self, name: str) -> bool:
-        key = name.strip().lower()
-
         with self._lock:
-            return self._collectors.pop(key, None) is not None
+            return self._collectors.pop(name.strip().lower(), None) is not None
 
     def list_collectors(self) -> tuple[str, ...]:
         with self._lock:
@@ -73,4 +66,34 @@ class CollectorRegistry:
 
 collector_registry = CollectorRegistry()
 
-__all__ = ["CollectorRegistry", "collector_registry"]
+
+def register_existing_collectors(
+    *,
+    defillama: Any = None,
+    rss: Any = None,
+    replace: bool = False,
+) -> tuple[str, ...]:
+    """Register already-created DeFiLlama and RSS collector instances."""
+
+    registered = []
+
+    for name, collector in (
+        ("defillama", defillama),
+        ("rss", rss),
+    ):
+        if collector is not None:
+            collector_registry.register(
+                name,
+                collector,
+                replace=replace,
+            )
+            registered.append(name)
+
+    return tuple(registered)
+
+
+__all__ = [
+    "CollectorRegistry",
+    "collector_registry",
+    "register_existing_collectors",
+]

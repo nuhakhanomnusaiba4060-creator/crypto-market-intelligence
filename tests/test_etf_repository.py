@@ -1,4 +1,5 @@
 
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -343,3 +344,32 @@ def test_farside_collect_persists_btc_and_eth(session):
 
     assert btc_records[0].source_id is not None
     assert eth_records[0].source_id is not None
+
+@pytest.mark.skipif(
+    os.getenv("RUN_LIVE_ETF_TESTS") != "1",
+    reason="Live ETF tests are disabled by default",
+)
+def test_farside_live_fetch_and_database_persistence(session):
+    collector = FarsideETFCollector(session)
+
+    result = collector.collect()
+
+    assert result["status"] == "success"
+    assert result["records_saved"]["BTC"] > 0
+    assert result["records_saved"]["ETH"] > 0
+
+    for ticker in ("BTC-SPOT-TOTAL", "ETH-SPOT-TOTAL"):
+        records = collector.repository.get_flow_history(
+            ticker,
+            limit=500,
+        )
+
+        assert records
+        assert all(record.source_id is not None for record in records)
+
+        for record in records:
+            assert record.payload
+            assert record.payload["source"] == "Farside Investors"
+            assert record.payload["source_url"]
+            assert record.payload["unit"] == "USD"
+            assert record.net_flow is not None

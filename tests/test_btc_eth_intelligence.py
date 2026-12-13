@@ -37,8 +37,9 @@ def test_analyze_asset_insufficient_history() -> None:
     assert result["ma20"] == 100.0
     assert result["ma50"] is None
     assert result["ma200"] is None
-    assert result["short_term_trend"] == "MIXED"
+    assert result["short_term_trend"] == "UNKNOWN"
     assert result["long_term_trend"] == "UNKNOWN"
+    assert result["risk_level"] == "UNKNOWN"
 
 
 def test_analyze_asset_bullish_structure() -> None:

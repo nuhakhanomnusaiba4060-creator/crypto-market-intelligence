@@ -12,9 +12,10 @@ import pytest
 
 
 TIMEOUT = 25
-MAX_GDELT_RETRIES = 1
+MAX_GDELT_RETRIES = 2
 DEFAULT_RETRY_WAIT = 30
 MAX_RETRY_WAIT = 120
+TRANSIENT_RETRY_WAIT = 5
 
 USER_AGENT = (
     "CryptoMarketIntelligence/1.0 "
@@ -34,9 +35,10 @@ def request(
     method: str = "GET",
     data: dict[str, Any] | None = None,
     retry_429: bool = False,
+    retry_transient: bool = False,
     max_retries: int = 1,
 ) -> Any:
-    """Send an HTTP request with optional limited HTTP 429 retry."""
+    """Send an HTTP request with optional limited retries."""
 
     request_headers = {
         "User-Agent": USER_AGENT,
@@ -52,7 +54,8 @@ def request(
         body = json.dumps(data).encode("utf-8")
         request_headers["Content-Type"] = "application/json"
 
-    attempts = max_retries + 1 if retry_429 else 1
+    should_retry = retry_429 or retry_transient
+    attempts = max_retries + 1 if should_retry else 1
 
     for attempt in range(attempts):
         req = urllib.request.Request(
@@ -71,6 +74,14 @@ def request(
                 raw = response.read()
 
             if status != 200:
+                if (
+                    retry_transient
+                    and status in (500, 502, 503, 504)
+                    and attempt < attempts - 1
+                ):
+                    time.sleep(TRANSIENT_RETRY_WAIT)
+                    continue
+
                 raise SmokeTestError(
                     f"{name}: HTTP {status}"
                 )
@@ -89,6 +100,7 @@ def request(
         except urllib.error.HTTPError as exc:
             if (
                 exc.code == 429
+                and retry_429
                 and attempt < attempts - 1
             ):
                 retry_after = exc.headers.get(
@@ -106,16 +118,45 @@ def request(
                 time.sleep(wait_seconds)
                 continue
 
+            if (
+                retry_transient
+                and exc.code in (500, 502, 503, 504)
+                and attempt < attempts - 1
+            ):
+                time.sleep(TRANSIENT_RETRY_WAIT)
+                continue
+
             raise SmokeTestError(
                 f"{name}: HTTP {exc.code}"
             ) from None
 
         except urllib.error.URLError as exc:
+            reason = exc.reason
+
+            if (
+                retry_transient
+                and attempt < attempts - 1
+            ):
+                time.sleep(TRANSIENT_RETRY_WAIT)
+                continue
+
+            if isinstance(reason, TimeoutError):
+                raise SmokeTestError(
+                    f"{name}: Request timed out"
+                ) from None
+
             raise SmokeTestError(
-                f"{name}: Connection error: {exc.reason}"
+                f"{name}: Connection error: {reason}"
             ) from None
 
         except TimeoutError:
+            if (
+                retry_transient
+                and attempt < attempts - 1
+            ):
+                time.sleep(TRANSIENT_RETRY_WAIT)
+                continue
+
             raise SmokeTestError(
                 f"{name}: Request timed out"
             ) from None
@@ -378,7 +419,7 @@ def test_alternative_me() -> None:
 
 
 def test_gdelt_news() -> None:
-    """Test GDELT news API with limited rate-limit retry."""
+    """Test GDELT news API with transient failure handling."""
 
     url = (
         "https://api.gdeltproject.org/api/v2/doc/doc"
@@ -394,13 +435,29 @@ def test_gdelt_news() -> None:
             "GDELT News",
             url,
             retry_429=True,
+            retry_transient=True,
             max_retries=MAX_GDELT_RETRIES,
         )
 
     except SmokeTestError as exc:
-        if "HTTP 429" in str(exc):
+        error = str(exc).lower()
+
+        temporary_errors = (
+            "http 429",
+            "http 500",
+            "http 502",
+            "http 503",
+            "http 504",
+            "request timed out",
+            "connection error",
+        )
+
+        if any(
+            message in error
+            for message in temporary_errors
+        ):
             pytest.skip(
-                "GDELT rate limit persists after one retry."
+                f"GDELT temporarily unavailable: {exc}"
             )
 
         raise

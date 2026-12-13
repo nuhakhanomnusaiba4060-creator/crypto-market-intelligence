@@ -358,18 +358,32 @@ def test_farside_live_fetch_and_database_persistence(session):
     assert result["records_saved"]["BTC"] > 0
     assert result["records_saved"]["ETH"] > 0
 
-    for ticker in ("BTC-SPOT-TOTAL", "ETH-SPOT-TOTAL"):
+    for asset, ticker in (
+        ("BTC", "BTC-SPOT-TOTAL"),
+        ("ETH", "ETH-SPOT-TOTAL"),
+    ):
         records = collector.repository.get_flow_history(
             ticker,
-            limit=500,
+            limit=1000,
         )
 
-        assert records
+        assert len(records) == result["records_saved"][asset]
+        assert len(records) >= 100
         assert all(record.source_id is not None for record in records)
+
+        observed_dates = [
+            record.observed_at.date()
+            for record in records
+        ]
+
+        assert observed_dates == sorted(observed_dates, reverse=True)
+        assert len(observed_dates) == len(set(observed_dates))
+        assert (observed_dates[0] - observed_dates[-1]).days >= 90
 
         for record in records:
             assert record.payload
             assert record.payload["source"] == "Farside Investors"
             assert record.payload["source_url"]
             assert record.payload["unit"] == "USD"
+            assert record.payload["raw_total"] is not None
             assert record.net_flow is not None

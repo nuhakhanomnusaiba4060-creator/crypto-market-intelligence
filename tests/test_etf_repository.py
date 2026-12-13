@@ -32,6 +32,7 @@ def repository(session):
 @pytest.fixture
 def source(session):
     item = DataSource(
+        source_key="test-etf-source",
         name="Test ETF Source",
         source_type="api",
         base_url="https://example.com",

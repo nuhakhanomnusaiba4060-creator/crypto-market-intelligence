@@ -21,7 +21,10 @@ jobs:
   test:
     name: Python 3.11 Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+
+    env:
+      RUN_LIVE_ETF_TESTS: "1"
 
     steps:
       - name: Configure Git SHA-256
@@ -76,4 +79,5 @@ jobs:
             echo "- Commit: ${{ github.sha }}"
             echo "- Workflow: ${{ github.workflow }}"
             echo "- Job Status: ${{ job.status }}"
+            echo "- Live ETF Tests: Enabled"
           } >> "$GITHUB_STEP_SUMMARY"

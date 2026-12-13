@@ -43,5 +43,6 @@ jobs:
           python -m pip install pytest
 
       - name: Run API Smoke Tests
-        run: |
-          python -m pytest -q scripts/data_source_smoke_test.py
+  run: |
+    python -m pytest -v -rs scripts/data_source_smoke_test.py
+    

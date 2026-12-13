@@ -785,3 +785,188 @@ Pending:
 - Live API smoke tests
 - Fallback verification
 - Production readiness assessment
+
+
+## 9. Verified Historical Coverage and Update Frequency
+
+Verification date: 2026-12-13
+
+### 9.1 Binance
+
+Historical coverage:
+- Kline endpoint supports historical retrieval using startTime/endTime.
+- Maximum 1000 candles per Kline request.
+- Public archive provides daily and monthly historical datasets.
+- Daily archive data becomes available the following day.
+- Monthly archive data becomes available on the first Monday of the month.
+
+Update frequency:
+- Live REST endpoints provide current market data.
+- Historical archive is not a real-time source.
+
+Decision:
+ACCEPTED for market data.
+
+Source:
+https://github.com/binance/binance-spot-api-docs
+https://github.com/binance/binance-public-data
+
+### 9.2 CoinGecko Demo
+
+Historical coverage:
+- Demo historical chart range: up to 1 year.
+- Hourly historical data: limited by plan.
+- 5-minute historical data: very limited on Demo.
+- Full historical availability depends on subscription.
+
+Update frequency:
+- Most API endpoints are cached approximately 1–5 minutes.
+
+Decision:
+LIMITED FALLBACK.
+
+Source:
+https://docs.coingecko.com/
+https://www.coingecko.com/en/api/pricing
+
+### 9.3 DeFiLlama
+
+Historical coverage:
+- Historical Chain TVL endpoint provides historical observations.
+- Protocol TVL and other dataset coverage depends on protocol and endpoint.
+
+Update frequency:
+- TVL: hourly.
+- Stablecoin Supply: hourly.
+- DEX Volume: mostly hourly.
+- Fees and Revenue: mostly hourly; some protocols update daily.
+
+Decision:
+ACCEPTED.
+Existing integration must be reused.
+
+Source:
+https://docs.llama.fi/faqs/frequently-asked-questions
+https://api-docs.defillama.com/
+
+### 9.4 Coin Metrics Community
+
+Historical coverage:
+- Daily reference-rate history is available.
+- Intraday reference-rate history is limited.
+- Atlas Community has limited asset coverage and historical access.
+- Individual metric availability must be checked before use.
+
+Update frequency:
+Metric-dependent.
+
+License:
+Community data is restricted to permitted community/non-commercial use.
+Commercial use requires separate authorization.
+
+Decision:
+CONDITIONAL.
+Do not use until project usage complies with the license.
+
+Source:
+https://github.com/coinmetrics/product-docs
+
+### 9.5 FRED / ALFRED
+
+Historical coverage:
+- Historical observations depend on the economic series.
+- ALFRED preserves historical data vintages.
+- Revised observations can be distinguished from originally published values.
+
+Update frequency:
+Depends on the original source's publication schedule.
+
+Decision:
+ACCEPTED.
+
+Implementation requirement:
+Store observation_date, release_date, vintage_date and retrieved_at separately.
+
+Source:
+https://fred.stlouisfed.org/docs/api/fred/
+https://fred.stlouisfed.org/docs/api/fred/alfred.html
+
+### 9.6 BLS
+
+Historical coverage:
+- Registered API: up to 20 years per request.
+- Unregistered API: up to 10 years per request.
+
+Update frequency:
+Depends on the official economic release schedule.
+
+API limits:
+- Registered: 500 queries/day.
+- Unregistered: 25 queries/day.
+- Maximum 50 series/request for registered users.
+- Maximum 25 series/request for unregistered users.
+
+Decision:
+ACCEPTED.
+
+Source:
+https://www.bls.gov/developers/api_faqs.htm
+
+### 9.7 BEA
+
+Historical coverage:
+Dataset-dependent.
+
+Update frequency:
+Official BEA release schedule.
+
+Authentication:
+API key required.
+
+Decision:
+PENDING LIVE VERIFICATION.
+
+Source:
+https://apps.bea.gov/API/
+
+### 9.8 SEC EDGAR
+
+Historical coverage:
+- Company submissions history.
+- Historical XBRL company facts.
+- Bulk archives are available.
+
+Update frequency:
+- Submissions API: typically less than one second after dissemination.
+- XBRL API: typically under one minute.
+- Bulk archives are recompiled nightly.
+
+Authentication:
+No API key required for public data.sec.gov APIs.
+
+Decision:
+ACCEPTED for filings and disclosures.
+
+Source:
+https://www.sec.gov/search-filings/edgar-application-programming-interfaces
+
+## 10. Verification Limitations
+
+The above checks are based on official provider documentation.
+
+They do not constitute live API smoke tests.
+
+The following remain pending:
+
+- Actual historical endpoint responses.
+- Per-asset historical availability.
+- Missing observation detection.
+- Actual publication delay measurement.
+- Rate-limit behavior under repeated requests.
+- Fallback provider connectivity.
+- License approval for intended project usage.
+
+No provider is marked PRODUCTION_READY solely because its documentation exists.
+
+Current task status:
+IN PROGRESS

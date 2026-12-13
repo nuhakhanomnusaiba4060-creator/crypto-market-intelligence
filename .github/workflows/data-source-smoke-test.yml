@@ -45,3 +45,7 @@ jobs:
         run: |
           echo "DATA_SOURCE_SMOKE_TEST_VERBOSE_V2"
           python -m pytest -vv -rs scripts/data_source_smoke_test.py
+
+      - name: Run RSS Source Smoke Tests
+        run: |
+          python -m pytest -vv -rs scripts/rss_smoke_test.py

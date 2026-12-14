@@ -7,6 +7,7 @@ import time
 import urllib.error
 import urllib.request
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 
@@ -103,9 +104,7 @@ def request(
                 and retry_429
                 and attempt < attempts - 1
             ):
-                retry_after = exc.headers.get(
-                    "Retry-After"
-                )
+                retry_after = exc.headers.get("Retry-After")
 
                 try:
                     wait_seconds = min(
@@ -260,10 +259,42 @@ def test_defillama_fees() -> None:
     )
 
     assert isinstance(data, dict)
-    assert "totalDataChart" not in data or isinstance(
-        data["totalDataChart"],
-        list,
+    assert (
+        "totalDataChart" not in data
+        or isinstance(data["totalDataChart"], list)
     )
+
+
+@pytest.mark.parametrize("asset", ["btc", "eth"])
+def test_coin_metrics_community(asset: str) -> None:
+    """Test Coin Metrics Community API daily asset metrics."""
+
+    params = urlencode({
+        "assets": asset,
+        "metrics": "PriceUSD,AdrActCnt",
+        "frequency": "1d",
+        "page_size": 1,
+    })
+
+    data = request(
+        f"Coin Metrics Community ({asset.upper()})",
+        (
+            "https://community-api.coinmetrics.io/v4/"
+            "timeseries/asset-metrics?"
+            f"{params}"
+        ),
+    )
+
+    assert isinstance(data, dict)
+    assert isinstance(data.get("data"), list)
+    assert len(data["data"]) > 0
+
+    row = data["data"][0]
+
+    assert row.get("asset") == asset
+    assert row.get("time") is not None
+    assert "PriceUSD" in row
+    assert "AdrActCnt" in row
 
 
 def test_fred_dgs10() -> None:
@@ -393,7 +424,6 @@ def test_sec() -> None:
             pytest.skip(
                 "SEC EDGAR denied the GitHub Actions IP (HTTP 403)."
             )
-
         raise
 
     assert data.get("cik") == "0000320193"

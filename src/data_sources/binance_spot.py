@@ -226,6 +226,227 @@ class BinanceSpotCollector:
             ),
         }
 
+    
+    def backfill(
+        self,
+        session: Session,
+        *,
+        start: datetime,
+        end: datetime,
+        limit: int = 500,
+        timeframe: str = "1h",
+        max_candles_per_symbol: int = 10000,
+    ) -> dict[str, Any]:
+        """Backfill historical closed OHLCV candles for eligible Spot pairs."""
+
+        if timeframe not in TIMEFRAME_MAP:
+            raise ValueError(f"Unsupported timeframe: {timeframe}")
+
+        if not isinstance(start, datetime) or not isinstance(end, datetime):
+            raise TypeError("start and end must be datetime objects.")
+
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+
+        start = start.astimezone(timezone.utc)
+        end = end.astimezone(timezone.utc)
+
+        if start >= end:
+            raise ValueError("start must be earlier than end.")
+
+        if max_candles_per_symbol < 1:
+            raise ValueError("max_candles_per_symbol must be positive.")
+
+        interval_ms = {
+            "1m": 60_000,
+            "5m": 300_000,
+            "15m": 900_000,
+            "30m": 1_800_000,
+            "1h": 3_600_000,
+            "2h": 7_200_000,
+            "4h": 14_400_000,
+            "6h": 21_600_000,
+            "8h": 28_800_000,
+            "12h": 43_200_000,
+            "1d": 86_400_000,
+            "3d": 259_200_000,
+            "1w": 604_800_000,
+        }[timeframe]
+
+        assets = AssetRepository(session)
+        sources = DataSourceRepository(session)
+        market_data = MarketDataRepository(session)
+
+        source = sources.get_by_key(self.SOURCE_KEY)
+
+        if source is None:
+            source = sources.create(
+                source_key=self.SOURCE_KEY,
+                name=self.SOURCE_NAME,
+                source_type="exchange_api",
+                base_url=self.base_url,
+                is_active=True,
+                config={
+                    "market": "spot",
+                    "quote_asset": "USDT",
+                    "ranking": "24h_quote_volume",
+                },
+            )
+
+        symbols = self.get_top_spot_symbols(limit=limit)
+
+        result = {
+            "status": "SUCCESS",
+            "source": self.SOURCE_KEY,
+            "timeframe": timeframe,
+            "eligible_pairs": len(symbols),
+            "collected": 0,
+            "failed": 0,
+            "skipped": 0,
+            "errors": [],
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        start_ms = int(start.timestamp() * 1000)
+        end_ms = int(end.timestamp() * 1000)
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+        try:
+            for item in symbols:
+                symbol = item["symbol"]
+
+                try:
+                    asset = assets.get_by_symbol(symbol)
+
+                    if asset is None:
+                        asset = assets.create(
+                            symbol=symbol,
+                            name=item["base_asset"],
+                            asset_type="cryptocurrency",
+                            is_active=True,
+                        )
+
+                    cursor = start_ms
+                    symbol_count = 0
+
+                    while (
+                        cursor <= end_ms
+                        and symbol_count < max_candles_per_symbol
+                    ):
+                        remaining = (
+                            max_candles_per_symbol - symbol_count
+                        )
+                        batch_limit = min(1000, remaining)
+
+                        rows = self._get(
+                            "/api/v3/klines",
+                            params={
+                                "symbol": symbol,
+                                "interval": timeframe,
+                                "startTime": cursor,
+                                "endTime": end_ms,
+                                "limit": batch_limit,
+                            },
+                        )
+
+                        if not rows:
+                            break
+
+                        last_open_ms = None
+
+                        for row in rows:
+                            opened_ms = int(row[0])
+                            closed_ms = int(row[6])
+                            last_open_ms = opened_ms
+
+                            # Never store an unfinished candle.
+                            if closed_ms >= now_ms:
+                                continue
+
+                            if opened_ms < start_ms or opened_ms > end_ms:
+                                continue
+
+                            if closed_ms > end_ms:
+                                continue
+
+                            candle = {
+                                "open_price": float(row[1]),
+                                "high_price": float(row[2]),
+                                "low_price": float(row[3]),
+                                "close_price": float(row[4]),
+                                "volume": float(row[5]),
+                                "quote_volume": float(row[7]),
+                                "trade_count": int(row[8]),
+                                "candle_open_time": datetime.fromtimestamp(
+                                    opened_ms / 1000,
+                                    tz=timezone.utc,
+                                ),
+                                "candle_close_time": datetime.fromtimestamp(
+                                    closed_ms / 1000,
+                                    tz=timezone.utc,
+                                ),
+                            }
+
+                            market_data.save_candle(
+                                asset_id=asset.id,
+                                source_id=source.id,
+                                timeframe=timeframe,
+                                **candle,
+                            )
+
+                            result["collected"] += 1
+                            symbol_count += 1
+
+                            if symbol_count >= max_candles_per_symbol:
+                                break
+
+                        session.commit()
+
+                        if (
+                            last_open_ms is None
+                            or len(rows) < batch_limit
+                            or symbol_count >= max_candles_per_symbol
+                        ):
+                            break
+
+                        next_cursor = last_open_ms + interval_ms
+
+                        if next_cursor <= cursor:
+                            break
+
+                        cursor = next_cursor
+
+                    if symbol_count == 0:
+                        result["skipped"] += 1
+
+                except Exception as exc:
+                    session.rollback()
+                    result["failed"] += 1
+                    result["errors"].append(
+                        f"{symbol}: {type(exc).__name__}: {str(exc)[:200]}"
+                    )
+                    logger.exception(
+                        "Binance historical backfill failed for %s",
+                        symbol,
+                    )
+
+            if result["failed"] and not result["collected"]:
+                result["status"] = "FAILED"
+            elif result["failed"]:
+                result["status"] = "PARTIAL"
+
+            source.last_success_at = datetime.now(timezone.utc)
+            session.commit()
+
+            result["finished_at"] = datetime.now(timezone.utc).isoformat()
+            return result
+
+        except Exception:
+            session.rollback()
+            raise
+
     def collect(
         self,
         session: Session,

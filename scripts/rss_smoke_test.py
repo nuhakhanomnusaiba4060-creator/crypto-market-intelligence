@@ -14,11 +14,11 @@ from typing import Any
 import pytest
 
 
-TIMEOUT = 25
+TIMEOUT = 45
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
-MAX_RETRIES = 1
-DEFAULT_RETRY_WAIT = 15
-MAX_RETRY_WAIT = 60
+MAX_RETRIES = 2
+DEFAULT_RETRY_WAIT = 10
+MAX_RETRY_WAIT = 30
 
 USER_AGENT = (
     "CryptoMarketIntelligence/1.0 "
@@ -98,7 +98,7 @@ def _retry_wait_seconds(
 
 
 def fetch_feed(source: RSSSource) -> bytes:
-    """Download an RSS or Atom feed with limited 429 retry."""
+    """Download RSS feeds with bounded retries."""
 
     headers = {
         "User-Agent": USER_AGENT,
@@ -109,6 +109,8 @@ def fetch_feed(source: RSSSource) -> bytes:
             "text/xml, */*"
         ),
     }
+
+    last_error = "Unknown network error"
 
     for attempt in range(MAX_RETRIES + 1):
         request = urllib.request.Request(
@@ -122,11 +124,9 @@ def fetch_feed(source: RSSSource) -> bytes:
                 request,
                 timeout=TIMEOUT,
             ) as response:
-                status = response.status
-
-                if status != 200:
+                if response.status != 200:
                     raise RSSSmokeTestError(
-                        f"{source.name}: HTTP {status}"
+                        f"{source.name}: HTTP {response.status}"
                     )
 
                 raw = response.read(
@@ -135,8 +135,7 @@ def fetch_feed(source: RSSSource) -> bytes:
 
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise RSSSmokeTestError(
-                        f"{source.name}: Feed exceeds "
-                        "maximum response size."
+                        f"{source.name}: Feed exceeds maximum size."
                     )
 
                 if not raw.strip():
@@ -147,34 +146,32 @@ def fetch_feed(source: RSSSource) -> bytes:
                 return raw
 
         except urllib.error.HTTPError as exc:
-            if (
-                exc.code == 429
-                and attempt < MAX_RETRIES
-            ):
-                wait_seconds = _retry_wait_seconds(
-                    exc.headers.get("Retry-After")
+            if exc.code == 429 and attempt < MAX_RETRIES:
+                time.sleep(
+                    _retry_wait_seconds(
+                        exc.headers.get("Retry-After")
+                    )
                 )
-                time.sleep(wait_seconds)
                 continue
 
             raise RSSSmokeTestError(
                 f"{source.name}: HTTP {exc.code}"
             ) from None
 
-        except urllib.error.URLError as exc:
+        except (TimeoutError, urllib.error.URLError) as exc:
+            last_error = (
+                f"{source.name}: Network error: {exc}"
+            )
+
+            if attempt < MAX_RETRIES:
+                time.sleep(5 * (attempt + 1))
+                continue
+
             raise RSSSmokeTestError(
-                f"{source.name}: Connection error: "
-                f"{exc.reason}"
+                last_error
             ) from None
 
-        except TimeoutError:
-            raise RSSSmokeTestError(
-                f"{source.name}: Request timed out."
-            ) from None
-
-    raise RSSSmokeTestError(
-        f"{source.name}: Request failed after retry."
-    )
+    raise RSSSmokeTestError(last_error)
 
 
 def local_name(tag: str) -> str:
@@ -291,6 +288,11 @@ def validate_feed(
             f"{source.name}: First article has no link."
         )
 
+    if not link.startswith(("http://", "https://")):
+        raise RSSSmokeTestError(
+            f"{source.name}: Invalid article link."
+        )
+
     return {
         "source": source.name,
         "feed_type": root_name,
@@ -315,16 +317,23 @@ def test_rss_source(source: RSSSource) -> None:
     except RSSSmokeTestError as exc:
         message = str(exc)
 
-        if (
-            "HTTP 403" in message
-            or "HTTP 429" in message
-            or "HTTP 500" in message
-            or "HTTP 502" in message
-            or "HTTP 503" in message
-            or "HTTP 504" in message
+        temporary_errors = (
+            "HTTP 403",
+            "HTTP 429",
+            "HTTP 500",
+            "HTTP 502",
+            "HTTP 503",
+            "HTTP 504",
+            "Network error:",
+            "Request timed out",
+        )
+
+        if any(
+            marker in message
+            for marker in temporary_errors
         ):
             pytest.skip(
-                f"Temporary or access restriction: {message}"
+                f"Temporary external source issue: {message}"
             )
 
         raise

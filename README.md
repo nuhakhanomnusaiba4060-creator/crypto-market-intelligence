@@ -142,13 +142,11 @@ Module 10 — TRM & Crypto Crime Intelligence
 - Illicit Fund Movement
 - Security Incident Monitoring
 
-Paid TRM services or APIs will not be integrated without explicit approval.
+Paid TRM services or APIs will not be integrated without explicit approval. Public research and official enforcement information may be used where available.
 
 Module 11 — Crypto Cycle Zone Intelligence
 
 This module evaluates the broader cryptocurrency market cycle.
-
-Subcomponents:
 
 Bull and Bear Cycle
 
@@ -192,7 +190,7 @@ CBBI Analysis
 - Historical Cycle Comparisons
 - Data Availability and Reliability
 
-CBBI data must not be fabricated if a reliable source is unavailable.
+CBBI data must not be fabricated or presented as verified when a reliable source is unavailable.
 
 Module 12 — Psychological Intelligence
 
@@ -265,6 +263,7 @@ Possible market assessments:
 - NEUTRAL
 - MODERATELY BEARISH
 - STRONG BEARISH
+- INSUFFICIENT DATA
 
 Every assessment must include:
 
@@ -322,24 +321,24 @@ The system will evaluate:
 
 4. Data Source Mapping
 
-Potential data providers and official information sources are listed below.
+The following providers and information sources are candidates for the relevant research modules. Their inclusion in this mapping does not mean that every integration is complete or production-ready.
 
 Research Area| Primary Sources| Secondary Sources
 Market Overview| Binance Public API| CoinGecko
 Stablecoin Intelligence| DeFiLlama| Official Issuer Publications
-BTC & ETH Analysis| Binance Public API| Coin Metrics
+BTC & ETH Analysis| Binance Public API| Coin Metrics Community
 DeFi Intelligence| DeFiLlama| Official Protocol APIs
 Exchange Liquidity| Binance Public API| Other Exchange Public APIs
 Macro Economy| FRED| Federal Reserve, BLS, BEA
 ETF Intelligence| SEC EDGAR| Farside Investors
 Regulation & Global Risk| SEC, CFTC, ESMA, FCA| Official Government Publications
 PQC & Quantum| NIST| CISA and Research Publications
-Crypto Crime| TRM Public Research| OFAC, DOJ
+Crypto Crime| OFAC, DOJ and Public Incident Research| TRM Public Research
 Crypto Cycle| Historical Market Data| Coin Metrics Community Data
 CBBI| Verified CBBI Data Source| Historical Market Data
 Psychological Intelligence| Alternative.me| Internal Market Indicators
 News Intelligence| Official RSS Feeds| GDELT and Official Announcements
-Market Risk Engine| Internal Validated Data| All Relevant Research Modules
+Market Risk Engine| Internal Validated Data| Relevant Research Modules
 Final Market Decision| Internal Research Modules| Historical Database
 
 Data Source Verification Rules
@@ -366,8 +365,22 @@ Provider Restrictions
 - TRM paid API integration is excluded without approval.
 - Unverified CBBI data must not be represented as live verified data.
 - Public web pages and official APIs must be distinguished.
+- Data providers must not be considered production-ready until their availability and limitations have been verified.
 
-No data provider will be considered production-ready until its availability and limitations have been verified.
+Data Quality Requirements
+
+Every collected dataset should preserve, where available:
+
+- Provider and source identifier
+- Original source timestamp
+- Collection timestamp
+- Data period and frequency
+- Validation status
+- Data freshness status
+- Relevant quality warnings
+- Historical provenance
+
+Unavailable, stale, incomplete, or unverified data must be explicitly identified.
 
 ---
 
@@ -395,8 +408,9 @@ Architecture Principles
 - Maintain historical records.
 - Ensure independent and testable modules.
 - Use consistent timestamps and UTC internally.
-- Convert timestamps to Bangladesh Standard Time for reports.
+- Convert timestamps to Bangladesh Standard Time (UTC+6) for reports.
 - Fail safely when data is unavailable.
+- Prevent unverified data from influencing decisions as confirmed evidence.
 
 ---
 
@@ -465,6 +479,7 @@ Critical alerts must identify the event, source, publication time, verification 
 - Sensitive information must not appear in logs.
 - Stale or unavailable data must never be presented as live verified data.
 - External data must be validated before analysis.
+- Third-party provider failures must not silently produce fabricated values.
 
 ---
 
@@ -496,15 +511,19 @@ Each development task must follow:
 7. Preserve previously completed functionality.
 8. Mark the task complete only after successful verification.
 
+Development should proceed one task at a time. Existing working functionality must be preserved, and unnecessary duplicate files, modules, workflows, or integrations must be avoided.
+
 ---
 
 10. Project Development Status
 
 Current Status: Active Development
 
-The project is being developed through controlled phases.
+The project is being developed through controlled phases. Completion status must be based on actual implementation and test evidence, not documentation alone.
 
-Completed Work
+Confirmed Completed Work
+
+The following work has been completed or reported successful:
 
 - Repository Creation
 - Development Rules Lock
@@ -516,23 +535,35 @@ Completed Work
 - DeFiLlama Data Validation
 - DeFiLlama Database Integration
 - DeFiLlama Fees and Revenue Integration
+- Psychological Intelligence Initial Implementation
+- RSS Smoke Test Resilience Improvements
+- Coin Metrics Smoke Test Integration
+- Initial Market Risk Engine Implementation
+- Initial Final Market Decision Engine Implementation
 
-Phase 2 database foundation and Phase 3 DeFiLlama Tasks 3.1–3.5 are user-confirmed successful.
+Latest reported full test result: 194 passed, 5 skipped.
 
-Pending Work
+This test result confirms the reported test-suite outcome. It does not, by itself, establish that every provider, research module, or end-to-end workflow is production-ready.
 
-- Complete Data Source Mapping
-- Provider API Smoke Tests
+Remaining Work
+
+- Complete and verify Data Source Mapping
+- Complete Provider API Smoke Tests
 - Remaining Data Source Integrations
-- Research Module Development
-- Market Risk Engine
-- Final Market Decision Engine
+- Complete and integrate Research Modules
+- Complete Market Risk Engine Integration
+- Complete Final Market Decision Engine Integration
 - Streamlit Dashboard
 - Bengali Telegram Reporting
 - Scheduled Automation
+- Historical Reports
 - Full-System Integration and Validation
 
+Completion Rules
+
 A task must not be marked complete without successful test results or explicit completion confirmation.
+
+Provider integration, research implementation, and full-system integration must be tracked separately. Passing unit tests does not automatically mean that a live data source or complete production workflow has been verified.
 
 ---
 

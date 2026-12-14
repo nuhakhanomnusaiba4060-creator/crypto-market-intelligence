@@ -1,6 +1,7 @@
+
 """Repository for historical OHLCV market data."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -72,8 +73,36 @@ class MarketDataRepository(BaseRepository[MarketData]):
                 f"Missing candle key fields: {missing}"
             )
 
+        candle_time = values["candle_open_time"]
+
+        if not isinstance(candle_time, datetime):
+            raise TypeError("candle_open_time must be a datetime.")
+
+        if candle_time.tzinfo is None:
+            candle_time = candle_time.replace(tzinfo=timezone.utc)
+
+        candle_time = candle_time.astimezone(timezone.utc)
+
+        # SQLite stores DateTime(timezone=True) without timezone info.
+        # Normalize to naive UTC for matching and storage on SQLite.
+        if self.session.get_bind().dialect.name == "sqlite":
+            candle_time = candle_time.replace(tzinfo=None)
+
+            close_time = values.get("candle_close_time")
+            if isinstance(close_time, datetime):
+                if close_time.tzinfo is None:
+                    close_time = close_time.replace(tzinfo=timezone.utc)
+                values["candle_close_time"] = (
+                    close_time.astimezone(timezone.utc)
+                    .replace(tzinfo=None)
+                )
+
+        values["candle_open_time"] = candle_time
+
         existing = self.get_one_by(
-            **{field: values[field] for field in key_fields}
+            asset_id=values["asset_id"],
+            timeframe=values["timeframe"],
+            candle_open_time=candle_time,
         )
 
         if existing is not None:

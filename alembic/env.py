@@ -1,3 +1,4 @@
+
 """Alembic migration environment."""
 
 from __future__ import annotations
@@ -8,6 +9,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from src.database import Base
+from src.database.engine import normalize_database_url
 import src.database.models  # noqa: F401
 
 config = context.config
@@ -15,6 +17,11 @@ config = context.config
 database_url = os.getenv("DATABASE_URL")
 
 if database_url:
+    if database_url.startswith(
+        ("postgres://", "postgresql://", "postgresql+psycopg://")
+    ):
+        database_url = normalize_database_url(database_url)
+
     config.set_main_option(
         "sqlalchemy.url",
         database_url.replace("%", "%%"),

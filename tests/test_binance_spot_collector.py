@@ -49,10 +49,9 @@ def ticker(symbol, volume):
     }
 
 
-
 def candle():
-    # Fixed timestamp ensures every API call returns the same candle.
-    opened = 1_800_000_000_000
+    # Fixed historical timestamp: same closed candle on every API call.
+    opened = 1_700_000_000_000
     closed = opened + 3_599_999
 
     return [
@@ -69,7 +68,6 @@ def candle():
         "50000",
         "0",
     ]
-
 
 
 def test_stock_and_leveraged_tokens_are_excluded():

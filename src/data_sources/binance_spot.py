@@ -1,9 +1,5 @@
 
-"""Binance public Spot market data collector.
-
-Collects the top USDT spot pairs by 24-hour quote volume and persists
-the latest completed OHLCV candle using existing database models.
-"""
+"""Binance public Spot market data collector."""
 
 from __future__ import annotations
 
@@ -33,29 +29,16 @@ EXCLUDED_BASE_ASSETS = {
     "PLTR", "CRCL", "AVGO", "ARM", "SMCI",
 }
 
-LEVERAGED_SUFFIXES = (
-    "UP", "DOWN", "BULL", "BEAR",
-)
+LEVERAGED_SUFFIXES = ("UP", "DOWN", "BULL", "BEAR")
 
 TIMEFRAME_MAP = {
-    "1m": "1m",
-    "5m": "5m",
-    "15m": "15m",
-    "30m": "30m",
-    "1h": "1h",
-    "2h": "2h",
-    "4h": "4h",
-    "6h": "6h",
-    "8h": "8h",
-    "12h": "12h",
-    "1d": "1d",
-    "3d": "3d",
-    "1w": "1w",
+    "1m", "5m", "15m", "30m", "1h", "2h", "4h",
+    "6h", "8h", "12h", "1d", "3d", "1w",
 }
 
 
 class BinanceSpotCollector:
-    """Collect and persist Binance USDT Spot OHLCV data."""
+    """Collect Binance USDT Spot OHLCV data."""
 
     SOURCE_KEY = "binance_spot"
     SOURCE_NAME = "Binance Public Spot API"
@@ -67,13 +50,11 @@ class BinanceSpotCollector:
         timeout: float = 20.0,
         workers: int = 8,
     ) -> None:
-        if workers < 1 or workers > 12:
+        if not 1 <= workers <= 12:
             raise ValueError("workers must be between 1 and 12.")
 
         self.base_url = base_url.rstrip("/")
-        self.timeout = timeout
         self.workers = workers
-
         self.client = httpx.Client(
             timeout=httpx.Timeout(timeout),
             headers={
@@ -90,11 +71,12 @@ class BinanceSpotCollector:
         endpoint: str,
         params: dict[str, Any] | None = None,
     ) -> Any:
-        url = f"{self.base_url}{endpoint}"
-
         for attempt in range(4):
             try:
-                response = self.client.get(url, params=params)
+                response = self.client.get(
+                    f"{self.base_url}{endpoint}",
+                    params=params,
+                )
 
                 if response.status_code in (418, 429):
                     if attempt == 3:
@@ -129,9 +111,17 @@ class BinanceSpotCollector:
         permissions = item.get("permissions") or []
         permission_sets = item.get("permissionSets") or []
 
-        if permissions and "SPOT" not in permissions:
-            if not any("SPOT" in group for group in permission_sets):
-                return False
+        has_spot_permission = (
+            "SPOT" in permissions
+            or any(
+                "SPOT" in group
+                for group in permission_sets
+                if isinstance(group, (list, tuple, set))
+            )
+        )
+
+        if (permissions or permission_sets) and not has_spot_permission:
+            return False
 
         if base in EXCLUDED_BASE_ASSETS:
             return False
@@ -144,10 +134,11 @@ class BinanceSpotCollector:
 
         return True
 
-    def get_top_spot_symbols(self, limit: int = 500) -> list[dict[str, Any]]:
-        """Return eligible USDT spot symbols ranked by quote volume."""
-
-        if limit < 1 or limit > 500:
+    def get_top_spot_symbols(
+        self,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        if not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500.")
 
         exchange_info = self._get("/api/v3/exchangeInfo")
@@ -193,8 +184,6 @@ class BinanceSpotCollector:
         symbol: str,
         timeframe: str,
     ) -> dict[str, Any] | None:
-        """Fetch the latest fully closed candle for one symbol."""
-
         rows = self._get(
             "/api/v3/klines",
             params={
@@ -244,57 +233,51 @@ class BinanceSpotCollector:
         limit: int = 500,
         timeframe: str = "1h",
     ) -> dict[str, Any]:
-        """Collect market candles and commit successful database writes."""
-
         if timeframe not in TIMEFRAME_MAP:
-            raise ValueError(
-                f"Unsupported timeframe: {timeframe}"
-            )
+            raise ValueError(f"Unsupported timeframe: {timeframe}")
 
         assets = AssetRepository(session)
         sources = DataSourceRepository(session)
         market_data = MarketDataRepository(session)
 
-        source = sources.get_by_key(self.SOURCE_KEY)
-
-        if source is None:
-            source = sources.create(
-                source_key=self.SOURCE_KEY,
-                name=self.SOURCE_NAME,
-                source_type="exchange_api",
-                base_url=self.base_url,
-                is_active=True,
-                config={
-                    "market": "spot",
-                    "quote_asset": "USDT",
-                    "ranking": "24h_quote_volume",
-                },
-            )
-
-        source_id = source.id
-
-        symbols = self.get_top_spot_symbols(limit=limit)
-
-        result: dict[str, Any] = {
-            "status": "SUCCESS",
-            "source": self.SOURCE_KEY,
-            "timeframe": timeframe,
-            "requested_limit": limit,
-            "eligible_pairs": len(symbols),
-            "collected": 0,
-            "failed": 0,
-            "skipped": 0,
-            "errors": [],
-            "started_at": datetime.now(timezone.utc).isoformat(),
-        }
-
-        def fetch_one(item: dict[str, Any]):
-            return item, self._fetch_latest_closed_candle(
-                item["symbol"],
-                timeframe,
-            )
-
         try:
+            source = sources.get_by_key(self.SOURCE_KEY)
+
+            if source is None:
+                source = sources.create(
+                    source_key=self.SOURCE_KEY,
+                    name=self.SOURCE_NAME,
+                    source_type="exchange_api",
+                    base_url=self.base_url,
+                    is_active=True,
+                    config={
+                        "market": "spot",
+                        "quote_asset": "USDT",
+                        "ranking": "24h_quote_volume",
+                    },
+                )
+
+            symbols = self.get_top_spot_symbols(limit=limit)
+
+            result = {
+                "status": "SUCCESS",
+                "source": self.SOURCE_KEY,
+                "timeframe": timeframe,
+                "requested_limit": limit,
+                "eligible_pairs": len(symbols),
+                "collected": 0,
+                "failed": 0,
+                "skipped": 0,
+                "errors": [],
+                "started_at": datetime.now(timezone.utc).isoformat(),
+            }
+
+            def fetch_one(item):
+                return item, self._fetch_latest_closed_candle(
+                    item["symbol"],
+                    timeframe,
+                )
+
             with ThreadPoolExecutor(
                 max_workers=self.workers
             ) as executor:
@@ -311,22 +294,19 @@ class BinanceSpotCollector:
                             result["skipped"] += 1
                             continue
 
-                        symbol = item["symbol"]
-                        base_asset = item["base_asset"]
-
-                        asset = assets.get_by_symbol(symbol)
+                        asset = assets.get_by_symbol(item["symbol"])
 
                         if asset is None:
                             asset = assets.create(
-                                symbol=symbol,
-                                name=base_asset,
+                                symbol=item["symbol"],
+                                name=item["base_asset"],
                                 asset_type="cryptocurrency",
                                 is_active=True,
                             )
 
                         market_data.save_candle(
                             asset_id=asset.id,
-                            source_id=source_id,
+                            source_id=source.id,
                             timeframe=timeframe,
                             **candle,
                         )
@@ -352,12 +332,12 @@ class BinanceSpotCollector:
 
             session.commit()
 
+            result["finished_at"] = datetime.now(timezone.utc).isoformat()
+            return result
+
         except Exception:
             session.rollback()
             raise
-
-        result["finished_at"] = datetime.now(timezone.utc).isoformat()
-        return result
 
 
 __all__ = ["BinanceSpotCollector"]

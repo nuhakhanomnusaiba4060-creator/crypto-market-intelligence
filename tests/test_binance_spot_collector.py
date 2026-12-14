@@ -226,3 +226,134 @@ def test_database_collection_and_candle_upsert():
         collector.close()
         Base.metadata.drop_all(engine)
         engine.dispose()
+
+def test_historical_backfill_persists_and_upserts_candles():
+    from datetime import timedelta
+
+    from src.database.models import Asset, MarketData
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    historical_candle = candle()
+    future_open = int(datetime.now(timezone.utc).timestamp() * 1000) + 3_600_000
+    unfinished_candle = [
+        future_open,
+        "100", "110", "95", "105", "1000",
+        future_open + 3_599_999,
+        "105000", 500, "500", "50000", "0",
+    ]
+
+    def handler(request):
+        path = request.url.path
+
+        if path.endswith("/exchangeInfo"):
+            return httpx.Response(
+                200,
+                json={
+                    "symbols": [
+                        exchange_symbol("BTCUSDT", "BTC")
+                    ]
+                },
+            )
+
+        if path.endswith("/ticker/24hr"):
+            return httpx.Response(
+                200,
+                json=[ticker("BTCUSDT", 1000000)],
+            )
+
+        if path.endswith("/klines"):
+            assert request.url.params["symbol"] == "BTCUSDT"
+            assert request.url.params["interval"] == "1h"
+            assert int(request.url.params["limit"]) <= 1000
+
+            return httpx.Response(
+                200,
+                json=[historical_candle, unfinished_candle],
+            )
+
+        return httpx.Response(404)
+
+    collector = make_collector(handler)
+
+    try:
+        with Session(engine) as session:
+            start = datetime.fromtimestamp(
+                historical_candle[0] / 1000,
+                tz=timezone.utc,
+            )
+            end = datetime.now(timezone.utc) + timedelta(days=1)
+
+            first = collector.backfill(
+                session,
+                start=start,
+                end=end,
+                limit=1,
+                timeframe="1h",
+            )
+
+            second = collector.backfill(
+                session,
+                start=start,
+                end=end,
+                limit=1,
+                timeframe="1h",
+            )
+
+            assert first["status"] == "SUCCESS"
+            assert first["eligible_pairs"] == 1
+            assert first["collected"] == 1
+            assert first["failed"] == 0
+
+            assert second["status"] == "SUCCESS"
+            assert second["collected"] == 1
+            assert second["failed"] == 0
+
+            assert session.query(Asset).count() == 1
+            assert session.query(MarketData).count() == 1
+
+            stored = session.query(MarketData).one()
+            assert stored.close_price == 105
+            assert stored.timeframe == "1h"
+
+    finally:
+        collector.close()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_historical_backfill_rejects_invalid_timeframe_and_range():
+    collector = BinanceSpotCollector()
+
+    try:
+        start = datetime(2023, 1, 1, tzinfo=timezone.utc)
+        end = datetime(2023, 1, 2, tzinfo=timezone.utc)
+
+        with pytest.raises(ValueError, match="Unsupported timeframe"):
+            collector.backfill(
+                None,
+                start=start,
+                end=end,
+                timeframe="invalid",
+            )
+
+        with pytest.raises(ValueError, match="start must be earlier"):
+            collector.backfill(
+                None,
+                start=end,
+                end=start,
+                timeframe="1h",
+            )
+
+        with pytest.raises(ValueError, match="max_candles_per_symbol"):
+            collector.backfill(
+                None,
+                start=start,
+                end=end,
+                timeframe="1h",
+                max_candles_per_symbol=0,
+            )
+
+    finally:
+        collector.close()

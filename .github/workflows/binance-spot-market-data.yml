@@ -1,0 +1,131 @@
+
+name: Binance Spot Market Data Collection
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Collection mode"
+        required: true
+        type: choice
+        options:
+          - latest
+          - backfill
+        default: latest
+      start_date:
+        description: "Backfill start (ISO 8601 UTC, optional)"
+        required: false
+        type: string
+      end_date:
+        description: "Backfill end (ISO 8601 UTC, optional)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binance-spot-market-data
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    name: Binance Spot OHLCV Collection
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      COLLECTION_MODE: ${{ inputs.mode || 'latest' }}
+      BACKFILL_START: ${{ inputs.start_date }}
+      BACKFILL_END: ${{ inputs.end_date }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Collect Binance Spot market data
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from datetime import datetime, timedelta, timezone
+
+          from src.data_sources.binance_spot import BinanceSpotCollector
+          from src.database.session import get_session_factory
+
+          if not os.environ.get("DATABASE_URL"):
+              raise RuntimeError("DATABASE_URL GitHub Secret is missing.")
+
+          mode = os.environ.get("COLLECTION_MODE", "latest")
+          factory = get_session_factory()
+          collector = BinanceSpotCollector(workers=8)
+
+          try:
+              with factory() as session:
+                  if mode == "backfill":
+                      start_value = os.environ.get("BACKFILL_START")
+                      end_value = os.environ.get("BACKFILL_END")
+
+                      end = (
+                          datetime.fromisoformat(
+                              end_value.replace("Z", "+00:00")
+                          )
+                          if end_value
+                          else datetime.now(timezone.utc)
+                      )
+
+                      start = (
+                          datetime.fromisoformat(
+                              start_value.replace("Z", "+00:00")
+                          )
+                          if start_value
+                          else end - timedelta(days=365)
+                      )
+
+                      result = collector.backfill(
+                          session,
+                          start=start,
+                          end=end,
+                          limit=500,
+                          timeframe="1h",
+                          max_candles_per_symbol=10000,
+                      )
+
+                  elif mode == "latest":
+                      result = collector.collect(
+                          session,
+                          limit=500,
+                          timeframe="1h",
+                      )
+
+                  else:
+                      raise ValueError(
+                          f"Unsupported collection mode: {mode}"
+                      )
+
+                  print(json.dumps(result, indent=2, default=str))
+
+                  if result.get("status") != "SUCCESS":
+                      raise RuntimeError(
+                          "Binance collection did not complete successfully."
+                      )
+
+          finally:
+              collector.close()
+          PY

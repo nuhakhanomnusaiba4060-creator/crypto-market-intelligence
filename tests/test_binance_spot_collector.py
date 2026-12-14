@@ -49,10 +49,11 @@ def ticker(symbol, volume):
     }
 
 
+
 def candle():
-    now = int(datetime.now(timezone.utc).timestamp() * 1000)
-    opened = now - 7_200_000
-    closed = now - 3_600_001
+    # Fixed timestamp ensures every API call returns the same candle.
+    opened = 1_800_000_000_000
+    closed = opened + 3_599_999
 
     return [
         opened,
@@ -68,6 +69,7 @@ def candle():
         "50000",
         "0",
     ]
+
 
 
 def test_stock_and_leveraged_tokens_are_excluded():

@@ -1,12 +1,12 @@
 
-"""Central collector registry and existing source integration."""
+"""Central collector registry and default source integration."""
 
 from threading import RLock
 from typing import Any
 
 
 class CollectorRegistry:
-    """Register and execute existing data collectors."""
+    """Register and execute data collectors."""
 
     def __init__(self) -> None:
         self._collectors: dict[str, Any] = {}
@@ -55,9 +55,33 @@ class CollectorRegistry:
 
         return collector.collect_all(*args, **kwargs)
 
+    def collect_all(self) -> dict[str, Any]:
+        """Run every registered collector independently."""
+        results = {}
+
+        with self._lock:
+            collectors = dict(self._collectors)
+
+        for name, collector in collectors.items():
+            try:
+                method = getattr(collector, "collect", None)
+                if callable(method):
+                    results[name] = method()
+                else:
+                    results[name] = collector.collect_all()
+            except Exception as exc:
+                results[name] = {
+                    "status": "FAILED",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+
+        return results
+
     def unregister(self, name: str) -> bool:
         with self._lock:
-            return self._collectors.pop(name.strip().lower(), None) is not None
+            return self._collectors.pop(
+                name.strip().lower(), None
+            ) is not None
 
     def list_collectors(self) -> tuple[str, ...]:
         with self._lock:
@@ -73,8 +97,7 @@ def register_existing_collectors(
     rss: Any = None,
     replace: bool = False,
 ) -> tuple[str, ...]:
-    """Register already-created DeFiLlama and RSS collector instances."""
-
+    """Register already-created collector instances."""
     registered = []
 
     for name, collector in (
@@ -92,8 +115,54 @@ def register_existing_collectors(
     return tuple(registered)
 
 
+def initialize_default_collectors(
+    *,
+    include_defillama: bool = True,
+    include_rss: bool = True,
+    replace: bool = False,
+) -> tuple[str, ...]:
+    """Create and register available free data collectors."""
+    from src.data_sources.defillama.collector import (
+        DeFiLlamaCollector,
+    )
+    from src.data_sources.rss_news_collector import (
+        RSSNewsCollector,
+    )
+
+    defillama = (
+        DeFiLlamaCollector()
+        if include_defillama
+        else None
+    )
+
+    rss = (
+        RSSNewsCollector()
+        if include_rss
+        else None
+    )
+
+    return register_existing_collectors(
+        defillama=defillama,
+        rss=rss,
+        replace=replace,
+    )
+
+
+def close_collectors() -> None:
+    """Close collectors that own external resources."""
+    with collector_registry._lock:
+        collectors = list(collector_registry._collectors.values())
+
+    for collector in collectors:
+        close = getattr(collector, "close", None)
+        if callable(close):
+            close()
+
+
 __all__ = [
     "CollectorRegistry",
     "collector_registry",
     "register_existing_collectors",
+    "initialize_default_collectors",
+    "close_collectors",
 ]

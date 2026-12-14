@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: supabase-database-migrations
@@ -22,11 +22,26 @@ jobs:
       PYTHONPATH: .
 
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
+      - name: Checkout Repository (SHA-256 Compatible)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          git init --object-format=sha256
+
+          git remote add origin \
+            "https://github.com/${GITHUB_REPOSITORY}.git"
+
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
+
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" \
+            fetch --depth=1 origin \
+            +refs/heads/main:refs/remotes/origin/main
+
+          git checkout -B main refs/remotes/origin/main
+
+          echo "SHA-256 compatible repository checkout: PASS"
 
       - name: Set Up Python
         uses: actions/setup-python@v5
@@ -75,43 +90,42 @@ jobs:
       - name: Verify Existing Migration Files
         run: |
           set -euo pipefail
+
           test -f alembic/env.py
           test -f alembic/versions/741aae6caef0_initial_database_schema.py
           test -f alembic/versions/9b2c4d6e8f10_add_etf_flows.py
+
           echo "Existing migration files: PASS"
 
       - name: Apply Existing Migrations
         run: |
           set -euo pipefail
-          python -m alembic upgrade head
-          echo "Existing PostgreSQL migrations applied."
 
-      - name: Generate Missing Model Migration
+          python -m alembic upgrade head
+
+          echo "PostgreSQL migrations applied."
+
+      - name: Validate Migration Consistency
         run: |
           set -euo pipefail
 
-          python -m alembic revision \
-            --autogenerate \
-            -m "add remaining project database tables"
-
-      - name: Apply All Migrations
-        run: |
-          set -euo pipefail
-          python -m alembic upgrade head
           python -m alembic check
-          echo "PostgreSQL migration consistency: PASS"
+
+          echo "Alembic migration consistency: PASS"
 
       - name: Validate PostgreSQL Tables
         run: |
           set -euo pipefail
 
           python - <<'PY'
-          from sqlalchemy import inspect
-          from src.database.engine import create_database_engine
+          import os
+          from sqlalchemy import create_engine, inspect
+          from src.database.engine import normalize_database_url
           from src.database import Base
           import src.database.models
 
-          engine = create_database_engine()
+          url = normalize_database_url(os.environ["DATABASE_URL"])
+          engine = create_engine(url, pool_pre_ping=True)
 
           try:
               inspector = inspect(engine)
@@ -121,10 +135,13 @@ jobs:
 
               actual = set(inspector.get_table_names())
               expected = set(Base.metadata.tables)
+
               missing = expected - actual
 
               if missing:
-                  raise SystemExit(f"Missing tables: {sorted(missing)}")
+                  raise SystemExit(
+                      f"Missing project tables: {sorted(missing)}"
+                  )
 
               if "alembic_version" not in actual:
                   raise SystemExit("Alembic version table is missing.")
@@ -145,31 +162,22 @@ jobs:
       - name: Validate Migration History
         run: |
           set -euo pipefail
+
           python -m alembic heads
           python -m alembic history
+
+          echo "Migration history validation: PASS"
 
       - name: Run Existing Test Suite
         run: |
           set -euo pipefail
+
           python -m pytest -q
 
       - name: Check Dependencies
         run: |
           set -euo pipefail
+
           python -m pip check
 
-      - name: Commit Generated Migration
-        run: |
-          set -euo pipefail
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add alembic/versions
-
-          if git diff --cached --quiet; then
-            echo "No new migration file to commit."
-          else
-            git commit -m "feat(database): add remaining PostgreSQL schema migration"
-            git push origin "HEAD:main"
-          fi
+          echo "Dependency validation: PASS"

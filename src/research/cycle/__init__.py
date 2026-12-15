@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 
-ENGINE_VERSION = "1.0.0"
+ENGINE_VERSION = "1.1.0"
 
 
 class CycleAnalysisError(ValueError):
@@ -26,7 +26,10 @@ def _number(value: Any) -> float | None:
     return result if math.isfinite(result) else None
 
 
-def _ratio(value: float | None, reference: float | None) -> float | None:
+def _ratio(
+    value: float | None,
+    reference: float | None,
+) -> float | None:
     if value is None or reference is None or reference <= 0:
         return None
     return value / reference
@@ -67,9 +70,9 @@ def analyze_cycle(
 
     Supported metrics:
       price, ma20, ma50, ma200, rsi,
-      mvrv, nupL, exchange_netflow,
+      mvrv, nupl, exchange_netflow,
       volume_trend, realized_price,
-      cbbi
+      timestamp, data_timestamp, data_source, cbbi
 
     exchange_netflow:
       Positive = net exchange inflow.
@@ -96,6 +99,12 @@ def analyze_cycle(
     volume_trend = _number(metrics.get("volume_trend"))
     realized_price = _number(metrics.get("realized_price"))
 
+    data_timestamp = metrics.get(
+        "data_timestamp",
+        metrics.get("timestamp"),
+    )
+    data_source = metrics.get("data_source")
+
     if price is not None and price <= 0:
         raise CycleAnalysisError("price must be greater than zero")
 
@@ -108,13 +117,19 @@ def analyze_cycle(
     if nupl is not None and not -1 <= nupl <= 1:
         raise CycleAnalysisError("nupl must be between -1 and 1")
 
-    if any(value is not None and value <= 0 for value in (ma20, ma50, ma200, realized_price)):
-        raise CycleAnalysisError("moving averages and realized_price must be positive")
+    if any(
+        value is not None and value <= 0
+        for value in (ma20, ma50, ma200, realized_price)
+    ):
+        raise CycleAnalysisError(
+            "moving averages and realized_price must be positive"
+        )
 
     if cbbi is None:
         cbbi = metrics.get("cbbi")
 
     cbbi_value = _number(cbbi)
+
     if cbbi_value is not None and not 0 <= cbbi_value <= 100:
         raise CycleAnalysisError("cbbi must be between 0 and 100")
 
@@ -157,7 +172,9 @@ def analyze_cycle(
 
     if not trend_data_available:
         trend = "unknown"
-        warnings.append("Insufficient moving-average data for trend classification")
+        warnings.append(
+            "Insufficient moving-average data for trend classification"
+        )
     elif bullish_points >= bearish_points + 2:
         trend = "bullish"
     elif bearish_points >= bullish_points + 2:
@@ -173,7 +190,8 @@ def analyze_cycle(
     realized_zone = _zone_from_ratio(realized_ratio)
 
     available_ratios = [
-        value for value in (ma200_ratio, realized_ratio)
+        value
+        for value in (ma200_ratio, realized_ratio)
         if value is not None
     ]
 
@@ -182,7 +200,9 @@ def analyze_cycle(
         valuation_zone = _zone_from_ratio(average_ratio)
     else:
         valuation_zone = "unknown"
-        warnings.append("Insufficient valuation data for discount/premium analysis")
+        warnings.append(
+            "Insufficient valuation data for discount/premium analysis"
+        )
 
     # 3. Accumulation / Distribution signals
     accumulation_points = 0
@@ -207,10 +227,14 @@ def analyze_cycle(
     if nupl is not None:
         if nupl < 0:
             accumulation_points += 2
-            evidence.append("NUPL indicates aggregate unrealized losses")
+            evidence.append(
+                "NUPL indicates aggregate unrealized losses"
+            )
         elif nupl >= 0.5:
             distribution_points += 2
-            evidence.append("NUPL indicates elevated unrealized profits")
+            evidence.append(
+                "NUPL indicates elevated unrealized profits"
+            )
 
     if exchange_netflow is not None:
         if exchange_netflow < 0:
@@ -272,7 +296,9 @@ def analyze_cycle(
         warnings.extend(failed_cycle_signals)
 
     failed_cycle_status = (
-        "warning" if failed_cycle_signals else "no_confirmed_warning"
+        "warning"
+        if failed_cycle_signals
+        else "no_confirmed_warning"
     )
 
     # 5. CBBI interpretation
@@ -291,11 +317,13 @@ def analyze_cycle(
 
     # 6. Overall cycle classification
     if trend == "bullish" and valuation_zone in (
-        "discount", "deep_discount"
+        "discount",
+        "deep_discount",
     ):
         cycle_stage = "bull_market_correction"
     elif trend == "bullish" and valuation_zone in (
-        "premium", "extreme_premium"
+        "premium",
+        "extreme_premium",
     ):
         cycle_stage = "bull_market_late_stage"
     elif trend == "bullish":
@@ -317,43 +345,67 @@ def analyze_cycle(
     available_indicators = sum(
         value is not None
         for value in (
-            price, ma20, ma50, ma200, rsi, mvrv,
-            nupl, exchange_netflow, volume_trend,
-            realized_price, cbbi_value,
+            price,
+            ma20,
+            ma50,
+            ma200,
+            rsi,
+            mvrv,
+            nupl,
+            exchange_netflow,
+            volume_trend,
+            realized_price,
+            cbbi_value,
         )
     )
 
-    confidence = round(min(100, available_indicators / 8 * 100), 1)
+    confidence = round(
+        min(100, available_indicators / 8 * 100),
+        1,
+    )
 
     if available_indicators < 4:
-        warnings.append("Low data coverage: cycle conclusion is preliminary")
+        warnings.append(
+            "Low data coverage: cycle conclusion is preliminary"
+        )
 
-    # A transparent trend score, not a probability.
+    # Transparent trend score, not a probability.
     total_trend_points = bullish_points + bearish_points
+
     if total_trend_points:
         trend_score = round(
-            bullish_points / total_trend_points * 100, 1
+            bullish_points / total_trend_points * 100,
+            1,
         )
     else:
         trend_score = None
 
+    # 8. Result
     return {
         "status": "success",
         "engine_version": ENGINE_VERSION,
         "analyzed_at": datetime.now(timezone.utc).isoformat(),
+
         "cycle": {
             "stage": cycle_stage,
             "trend": trend,
             "market_behavior": market_behavior,
             "failed_cycle_status": failed_cycle_status,
         },
+
         "valuation": {
             "zone": valuation_zone,
+            "price": price,
+            "ma200": ma200,
+            "realized_price": realized_price,
+            "data_timestamp": data_timestamp,
+            "data_source": data_source,
             "price_to_ma200": ma200_ratio,
             "price_to_realized_price": realized_ratio,
             "ma200_zone": ma200_zone,
             "realized_price_zone": realized_zone,
         },
+
         "indicators": {
             "rsi": rsi,
             "mvrv": mvrv,
@@ -363,31 +415,44 @@ def analyze_cycle(
             "exchange_netflow": exchange_netflow,
             "volume_trend": volume_trend,
         },
+
         "scores": {
             "trend_score": trend_score,
             "trend_strength": (
                 _score_level(trend_score)
-                if trend_score is not None else "unknown"
+                if trend_score is not None
+                else "unknown"
             ),
             "accumulation_points": accumulation_points,
             "distribution_points": distribution_points,
             "confidence": confidence,
         },
+
         "evidence": evidence,
         "warnings": warnings,
+
         "data_quality": {
             "available_indicators": available_indicators,
             "total_indicators": 11,
             "coverage_percent": round(
-                available_indicators / 11 * 100, 1
+                available_indicators / 11 * 100,
+                1,
             ),
+            "has_price": price is not None,
+            "has_ma200": ma200 is not None,
+            "has_realized_price": realized_price is not None,
+            "has_data_timestamp": data_timestamp is not None,
+            "has_data_source": data_source is not None,
         },
+
         "limitations": [
             "Cycle classification is an analytical estimate, not a prediction.",
             "Accumulation and distribution signals are not proof of whale activity.",
             "CBBI must come from a verified external data source.",
             "Missing indicators are not treated as zero.",
             "Exchange netflow requires consistent provider units and sign convention.",
+            "Valuation zone is based only on the available MA200 and realized price ratios.",
+            "Data timestamp is supplied by the caller and is not independently verified by this engine.",
         ],
     }
 

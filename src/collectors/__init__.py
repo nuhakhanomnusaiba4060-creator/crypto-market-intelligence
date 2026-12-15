@@ -403,6 +403,3 @@ __all__ = [
     "run_collection_pipeline",
     "close_collectors",
 ]
-
-Commit Message:
-"Integrate Farside ETF collector into data pipeline"

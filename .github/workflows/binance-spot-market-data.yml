@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   collect:
-    name: Binance Spot OHLCV Collection
+    name: Binance Spot and ETF Data Collection
     runs-on: ubuntu-latest
     timeout-minutes: 360
 
@@ -43,7 +43,6 @@ jobs:
       BACKFILL_START: ${{ inputs.start_date }}
       BACKFILL_END: ${{ inputs.end_date }}
 
-      # Initialize Git using the repository's SHA-256 object format.
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: init.defaultObjectFormat
       GIT_CONFIG_VALUE_0: sha256
@@ -135,4 +134,49 @@ jobs:
 
           finally:
               collector.close()
+
+      - name: Collect Farside BTC and ETH ETF flows
+        run: |
+          python - <<'PY'
+          import json
+          from dataclasses import asdict
+
+          from src.collectors import run_collection_pipeline
+
+          results = run_collection_pipeline(
+              include_defillama=False,
+              include_rss=False,
+              include_binance=False,
+              include_farside=True,
+          )
+
+          result = results.get("farside_etf")
+
+          if result is None:
+              raise RuntimeError(
+                  "Farside ETF collector did not return a result."
+              )
+
+          print(json.dumps(asdict(result), indent=2, default=str))
+
+          if result.collection_status != "SUCCESS":
+              raise RuntimeError(
+                  "Farside ETF collection failed: "
+                  + "; ".join(result.errors)
+              )
+
+          if result.persistence_status != "SUCCESS":
+              raise RuntimeError(
+                  "Farside ETF database persistence failed: "
+                  + result.persistence_status
+              )
+
+          if result.saved_records <= 0:
+              raise RuntimeError(
+                  "Farside ETF collector saved zero records."
+              )
+
+          print(
+              "Farside ETF collection and database persistence successful."
+          )
           PY

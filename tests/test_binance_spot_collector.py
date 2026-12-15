@@ -1,6 +1,7 @@
 
-"""Tests for Binance Spot market data collection."""
+"""Tests for Binance Spot market data collection and pipeline integration."""
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import httpx
@@ -372,8 +373,6 @@ def test_historical_backfill_rejects_invalid_timeframe_and_range():
 
 
 def test_binance_collector_pipeline_integration(monkeypatch):
-    from contextlib import contextmanager
-
     import src.collectors as collectors_module
     import src.data_sources.binance_spot as binance_module
 
@@ -448,3 +447,90 @@ def test_binance_collector_pipeline_integration(monkeypatch):
     assert calls["limit"] == 2
     assert calls["timeframe"] == "1h"
     assert calls["closed"] is True
+
+
+def test_binance_pipeline_end_to_end_database_persistence(monkeypatch):
+    """Verify API collection through pipeline into the database."""
+    import src.collectors as collectors_module
+    import src.data_sources.binance_spot as binance_module
+
+    from src.database.models import Asset, DataSource, MarketData
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    def handler(request):
+        path = request.url.path
+
+        if path.endswith("/exchangeInfo"):
+            return httpx.Response(
+                200,
+                json={
+                    "symbols": [
+                        exchange_symbol("BTCUSDT", "BTC")
+                    ]
+                },
+            )
+
+        if path.endswith("/ticker/24hr"):
+            return httpx.Response(
+                200,
+                json=[ticker("BTCUSDT", 1000000)],
+            )
+
+        if path.endswith("/klines"):
+            return httpx.Response(200, json=[candle()])
+
+        return httpx.Response(404)
+
+    real_collector = make_collector(handler)
+    monkeypatch.setattr(
+        binance_module,
+        "BinanceSpotCollector",
+        lambda: real_collector,
+    )
+
+    @contextmanager
+    def sqlite_session_scope(session_factory=None):
+        with Session(engine) as session:
+            yield session
+
+    monkeypatch.setattr(
+        collectors_module,
+        "session_scope",
+        sqlite_session_scope,
+    )
+
+    try:
+        results = collectors_module.run_collection_pipeline(
+            include_defillama=False,
+            include_rss=False,
+            include_binance=True,
+            binance_limit=1,
+            binance_timeframe="1h",
+        )
+
+        assert "binance_spot" in results
+
+        result = results["binance_spot"]
+
+        assert result.collection_status == "SUCCESS"
+        assert result.persistence_status == "SUCCESS"
+        assert result.collected_records == 1
+        assert result.saved_records == 1
+        assert result.errors == ()
+
+        # Verify records after the pipeline's session has closed.
+        with Session(engine) as session:
+            assert session.query(Asset).count() == 1
+            assert session.query(DataSource).count() == 1
+            assert session.query(MarketData).count() == 1
+
+            stored = session.query(MarketData).one()
+            assert stored.close_price == 105
+            assert stored.timeframe == "1h"
+
+    finally:
+        real_collector.close()
+        Base.metadata.drop_all(engine)
+        engine.dispose()

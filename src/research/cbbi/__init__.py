@@ -147,6 +147,39 @@ def fetch_cbbi_history(
         raise CBBIDataError(str(exc)) from exc
 
     return parse_cbbi_history(payload)
+def analyze_cycle_with_cbbi(
+    metrics: dict[str, Any],
+    cbbi_result: dict[str, Any],
+) -> dict[str, Any]:
+    """Run cycle analysis using only fresh, validated CBBI data."""
+
+    if not isinstance(cbbi_result, dict):
+        raise CBBIDataError("Invalid CBBI result")
+
+    if cbbi_result.get("status") != "success":
+        raise CBBIDataError("CBBI data is not successful")
+
+    if cbbi_result.get("freshness") != "fresh":
+        raise CBBIDataError("CBBI data is stale")
+
+    value = _number(cbbi_result.get("latest_value"))
+
+    if value is None or not 0 <= value <= 100:
+        raise CBBIDataError("Invalid CBBI value")
+
+    from src.research.cycle import analyze_cycle
+
+    result = analyze_cycle(metrics, cbbi=value)
+
+    result["cbbi_data_quality"] = {
+        "source": cbbi_result.get("source"),
+        "source_url": cbbi_result.get("source_url"),
+        "latest_date": cbbi_result.get("latest_date"),
+        "freshness": cbbi_result.get("freshness"),
+        "value": value,
+    }
+
+    return result
 
 
 __all__ = [

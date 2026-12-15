@@ -1,3 +1,4 @@
+File: "src/collectors/__init__.py"
 
 """Central collector registry and data collection pipeline."""
 
@@ -162,6 +163,7 @@ def run_collection_pipeline(
     include_defillama: bool = True,
     include_rss: bool = True,
     include_binance: bool = False,
+    include_farside: bool = False,
     binance_limit: int = 100,
     binance_timeframe: str = "1h",
 ) -> dict[str, PipelineResult]:
@@ -198,13 +200,52 @@ def run_collection_pipeline(
     for name, collector in instances.items():
         registry.register(name, collector)
 
+    source_names = list(registry.list_collectors())
+
+    if include_farside:
+        source_names.append("farside_etf")
+
     results: dict[str, PipelineResult] = {}
 
     try:
-        for name in registry.list_collectors():
-            collector = registry.get(name)
-
+        for name in source_names:
             try:
+                if name == "farside_etf":
+                    from src.data_sources.farside import FarsideETFCollector
+
+                    with session_scope(session_factory) as session:
+                        report = FarsideETFCollector(session).collect()
+
+                    collected = int(report.get("total_records", 0))
+                    saved_by_asset = report.get("records_saved", {})
+                    saved = sum(
+                        int(value) for value in saved_by_asset.values()
+                    )
+
+                    status = str(
+                        report.get("status", "FAILED")
+                    ).upper()
+
+                    persistence_status = (
+                        "SUCCESS"
+                        if status == "SUCCESS" and saved > 0
+                        else "NOT_SAVED"
+                        if saved == 0
+                        else "PARTIAL"
+                    )
+
+                    results[name] = PipelineResult(
+                        source=name,
+                        collection_status=status,
+                        persistence_status=persistence_status,
+                        collected_records=collected,
+                        saved_records=saved,
+                        errors=(),
+                    )
+                    continue
+
+                collector = registry.get(name)
+
                 if name == "binance_spot":
                     with session_scope(session_factory) as session:
                         report = collector.collect(
@@ -362,3 +403,6 @@ __all__ = [
     "run_collection_pipeline",
     "close_collectors",
 ]
+
+Commit Message:
+"Integrate Farside ETF collector into data pipeline"

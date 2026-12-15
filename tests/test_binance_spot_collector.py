@@ -227,6 +227,7 @@ def test_database_collection_and_candle_upsert():
         Base.metadata.drop_all(engine)
         engine.dispose()
 
+
 def test_historical_backfill_persists_and_upserts_candles():
     from datetime import timedelta
 
@@ -236,12 +237,23 @@ def test_historical_backfill_persists_and_upserts_candles():
     Base.metadata.create_all(engine)
 
     historical_candle = candle()
-    future_open = int(datetime.now(timezone.utc).timestamp() * 1000) + 3_600_000
+    future_open = (
+        int(datetime.now(timezone.utc).timestamp() * 1000)
+        + 3_600_000
+    )
     unfinished_candle = [
         future_open,
-        "100", "110", "95", "105", "1000",
+        "100",
+        "110",
+        "95",
+        "105",
+        "1000",
         future_open + 3_599_999,
-        "105000", 500, "500", "50000", "0",
+        "105000",
+        500,
+        "500",
+        "50000",
+        "0",
     ]
 
     def handler(request):
@@ -355,6 +367,10 @@ def test_historical_backfill_rejects_invalid_timeframe_and_range():
                 max_candles_per_symbol=0,
             )
 
+    finally:
+        collector.close()
+
+
 def test_binance_collector_pipeline_integration(monkeypatch):
     from contextlib import contextmanager
 
@@ -432,7 +448,3 @@ def test_binance_collector_pipeline_integration(monkeypatch):
     assert calls["limit"] == 2
     assert calls["timeframe"] == "1h"
     assert calls["closed"] is True
-
-    
-    finally:
-        collector.close()

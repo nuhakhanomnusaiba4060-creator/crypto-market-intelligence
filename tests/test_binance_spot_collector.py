@@ -355,5 +355,84 @@ def test_historical_backfill_rejects_invalid_timeframe_and_range():
                 max_candles_per_symbol=0,
             )
 
+def test_binance_collector_pipeline_integration(monkeypatch):
+    from contextlib import contextmanager
+
+    import src.collectors as collectors_module
+    import src.data_sources.binance_spot as binance_module
+
+    calls = {}
+    fake_session = object()
+    fake_session_factory = object()
+
+    class FakeBinanceCollector:
+        def collect(self, session, *, limit, timeframe):
+            calls["session"] = session
+            calls["limit"] = limit
+            calls["timeframe"] = timeframe
+
+            return {
+                "status": "SUCCESS",
+                "collected": 2,
+                "failed": 0,
+                "errors": [],
+            }
+
+        def close(self):
+            calls["closed"] = True
+
+    @contextmanager
+    def fake_session_scope(session_factory=None):
+        calls["session_factory"] = session_factory
+        yield fake_session
+
+    monkeypatch.setattr(
+        binance_module,
+        "BinanceSpotCollector",
+        FakeBinanceCollector,
+    )
+    monkeypatch.setattr(
+        collectors_module,
+        "session_scope",
+        fake_session_scope,
+    )
+
+    # Binance must remain disabled by default.
+    disabled_results = collectors_module.run_collection_pipeline(
+        include_defillama=False,
+        include_rss=False,
+    )
+
+    assert disabled_results == {}
+    assert "session" not in calls
+
+    # Explicitly enable Binance and verify pipeline integration.
+    results = collectors_module.run_collection_pipeline(
+        session_factory=fake_session_factory,
+        include_defillama=False,
+        include_rss=False,
+        include_binance=True,
+        binance_limit=2,
+        binance_timeframe="1h",
+    )
+
+    assert "binance_spot" in results
+
+    result = results["binance_spot"]
+
+    assert result.source == "binance_spot"
+    assert result.collection_status == "SUCCESS"
+    assert result.persistence_status == "SUCCESS"
+    assert result.collected_records == 2
+    assert result.saved_records == 2
+    assert result.errors == ()
+
+    assert calls["session"] is fake_session
+    assert calls["session_factory"] is fake_session_factory
+    assert calls["limit"] == 2
+    assert calls["timeframe"] == "1h"
+    assert calls["closed"] is True
+
+    
     finally:
         collector.close()

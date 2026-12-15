@@ -1,3 +1,4 @@
+
 name: Binance Spot Market Data Collection
 
 on:
@@ -41,6 +42,11 @@ jobs:
       COLLECTION_MODE: ${{ inputs.mode || 'latest' }}
       BACKFILL_START: ${{ inputs.start_date }}
       BACKFILL_END: ${{ inputs.end_date }}
+
+      # Initialize Git using the repository's SHA-256 object format.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: init.defaultObjectFormat
+      GIT_CONFIG_VALUE_0: sha256
 
     steps:
       - name: Checkout repository

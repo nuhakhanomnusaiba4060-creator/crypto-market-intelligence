@@ -1,8 +1,12 @@
+ফাইল: "src/collectors/__init__.py"
 
-"""Central collector registry and default source integration."""
+"""Central collector registry and data collection pipeline."""
 
+from dataclasses import dataclass
 from threading import RLock
 from typing import Any
+
+from src.database.session import session_scope
 
 
 class CollectorRegistry:
@@ -38,25 +42,24 @@ class CollectorRegistry:
             self._collectors[key] = collector
 
     def get(self, name: str) -> Any:
-        key = name.strip().lower()
-
         with self._lock:
             try:
-                return self._collectors[key]
+                return self._collectors[name.strip().lower()]
             except KeyError as exc:
-                raise KeyError(f"Unknown collector: {key}") from exc
+                raise KeyError(
+                    f"Unknown collector: {name.strip().lower()}"
+                ) from exc
 
     def collect(self, name: str, *args: Any, **kwargs: Any) -> Any:
         collector = self.get(name)
-
         method = getattr(collector, "collect", None)
+
         if callable(method):
             return method(*args, **kwargs)
 
         return collector.collect_all(*args, **kwargs)
 
     def collect_all(self) -> dict[str, Any]:
-        """Run every registered collector independently."""
         results = {}
 
         with self._lock:
@@ -65,10 +68,11 @@ class CollectorRegistry:
         for name, collector in collectors.items():
             try:
                 method = getattr(collector, "collect", None)
-                if callable(method):
-                    results[name] = method()
-                else:
-                    results[name] = collector.collect_all()
+                results[name] = (
+                    method()
+                    if callable(method)
+                    else collector.collect_all()
+                )
             except Exception as exc:
                 results[name] = {
                     "status": "FAILED",
@@ -88,6 +92,16 @@ class CollectorRegistry:
             return tuple(sorted(self._collectors))
 
 
+@dataclass(frozen=True)
+class PipelineResult:
+    source: str
+    collection_status: str
+    persistence_status: str
+    collected_records: int
+    saved_records: int
+    errors: tuple[str, ...] = ()
+
+
 collector_registry = CollectorRegistry()
 
 
@@ -97,7 +111,6 @@ def register_existing_collectors(
     rss: Any = None,
     replace: bool = False,
 ) -> tuple[str, ...]:
-    """Register already-created collector instances."""
     registered = []
 
     for name, collector in (
@@ -121,25 +134,11 @@ def initialize_default_collectors(
     include_rss: bool = True,
     replace: bool = False,
 ) -> tuple[str, ...]:
-    """Create and register available free data collectors."""
-    from src.data_sources.defillama.collector import (
-        DeFiLlamaCollector,
-    )
-    from src.data_sources.rss_news_collector import (
-        RSSNewsCollector,
-    )
+    from src.data_sources.defillama.collector import DeFiLlamaCollector
+    from src.data_sources.rss_news_collector import RSSNewsCollector
 
-    defillama = (
-        DeFiLlamaCollector()
-        if include_defillama
-        else None
-    )
-
-    rss = (
-        RSSNewsCollector()
-        if include_rss
-        else None
-    )
+    defillama = DeFiLlamaCollector() if include_defillama else None
+    rss = RSSNewsCollector() if include_rss else None
 
     return register_existing_collectors(
         defillama=defillama,
@@ -148,8 +147,134 @@ def initialize_default_collectors(
     )
 
 
+def run_collection_pipeline(
+    *,
+    session_factory: Any = None,
+    include_defillama: bool = True,
+    include_rss: bool = True,
+) -> dict[str, PipelineResult]:
+    """Collect, validate and persist available free data sources."""
+
+    from dataclasses import replace
+
+    from src.data_sources.defillama.collector import DeFiLlamaCollector
+    from src.data_sources.defillama.database import (
+        persist_collection_report as persist_defillama,
+    )
+    from src.data_sources.defillama.quality import (
+        DeFiLlamaQualityValidator,
+    )
+    from src.data_sources.rss_news_collector import RSSNewsCollector
+    from src.data_sources.rss_news_database import (
+        persist_collection_report as persist_rss,
+    )
+
+    registry = CollectorRegistry()
+    instances = {}
+
+    if include_defillama:
+        instances["defillama"] = DeFiLlamaCollector()
+
+    if include_rss:
+        instances["rss"] = RSSNewsCollector()
+
+    for name, collector in instances.items():
+        registry.register(name, collector)
+
+    results: dict[str, PipelineResult] = {}
+
+    try:
+        for name in registry.list_collectors():
+            collector = registry.get(name)
+
+            try:
+                report = collector.collect_all()
+
+                if name == "defillama":
+                    quality = DeFiLlamaQualityValidator().validate(report)
+
+                    valid_datasets = {
+                        dataset_name: dataset
+                        for dataset_name, dataset in report.datasets.items()
+                        if quality.datasets[dataset_name].valid
+                    }
+
+                    quality_errors = {
+                        dataset_name: "; ".join(
+                            issue.message
+                            for issue in quality.datasets[dataset_name].issues
+                            if issue.severity == "ERROR"
+                        )
+                        for dataset_name in report.datasets
+                        if not quality.datasets[dataset_name].valid
+                    }
+
+                    report = replace(
+                        report,
+                        datasets=valid_datasets,
+                        errors={
+                            **report.errors,
+                            **quality_errors,
+                        },
+                    )
+
+                    if not report.datasets:
+                        raise ValueError(
+                            "No valid DeFiLlama datasets available."
+                        )
+
+                    with session_scope(session_factory) as session:
+                        saved = persist_defillama(session, report)
+
+                    results[name] = PipelineResult(
+                        source=name,
+                        collection_status=(
+                            "PARTIAL" if report.errors else "SUCCESS"
+                        ),
+                        persistence_status=saved.status,
+                        collected_records=saved.saved_records,
+                        saved_records=saved.saved_records,
+                        errors=tuple(
+                            f"{key}: {value}"
+                            for key, value in report.errors.items()
+                        ),
+                    )
+
+                elif name == "rss":
+                    with session_scope(session_factory) as session:
+                        saved = persist_rss(session, report)
+
+                    results[name] = PipelineResult(
+                        source=name,
+                        collection_status=(
+                            "PARTIAL" if report.failed_sources else "SUCCESS"
+                        ),
+                        persistence_status=saved.status,
+                        collected_records=report.collected_count,
+                        saved_records=saved.saved_articles,
+                        errors=tuple(report.failed_sources),
+                    )
+
+            except Exception as exc:
+                results[name] = PipelineResult(
+                    source=name,
+                    collection_status="FAILED",
+                    persistence_status="NOT_SAVED",
+                    collected_records=0,
+                    saved_records=0,
+                    errors=(f"{type(exc).__name__}: {exc}",),
+                )
+
+    finally:
+        for collector in instances.values():
+            close = getattr(collector, "close", None)
+            if callable(close):
+                close()
+
+    return results
+
+
 def close_collectors() -> None:
-    """Close collectors that own external resources."""
     with collector_registry._lock:
         collectors = list(collector_registry._collectors.values())
 
@@ -161,8 +286,12 @@ def close_collectors() -> None:
 
 __all__ = [
     "CollectorRegistry",
+    "PipelineResult",
     "collector_registry",
     "register_existing_collectors",
     "initialize_default_collectors",
+    "run_collection_pipeline",
     "close_collectors",
 ]
+
+Commit message: "Integrate collection validation and database persistence pipeline"

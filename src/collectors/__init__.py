@@ -1,4 +1,3 @@
-File: "src/collectors/__init__.py"
 
 """Central collector registry and data collection pipeline."""
 
@@ -164,6 +163,7 @@ def run_collection_pipeline(
     include_rss: bool = True,
     include_binance: bool = False,
     include_farside: bool = False,
+    include_fred: bool = False,
     binance_limit: int = 100,
     binance_timeframe: str = "1h",
 ) -> dict[str, PipelineResult]:
@@ -205,6 +205,9 @@ def run_collection_pipeline(
     if include_farside:
         source_names.append("farside_etf")
 
+    if include_fred:
+        source_names.append("fred_macro")
+
     results: dict[str, PipelineResult] = {}
 
     try:
@@ -221,7 +224,6 @@ def run_collection_pipeline(
                     saved = sum(
                         int(value) for value in saved_by_asset.values()
                     )
-
                     status = str(
                         report.get("status", "FAILED")
                     ).upper()
@@ -241,6 +243,43 @@ def run_collection_pipeline(
                         collected_records=collected,
                         saved_records=saved,
                         errors=(),
+                    )
+                    continue
+
+                if name == "fred_macro":
+                    from src.data_sources.fred import FREDCollector
+
+                    with session_scope(session_factory) as session:
+                        collector = FREDCollector(session)
+                        try:
+                            report = collector.collect()
+                        finally:
+                            collector.close()
+
+                    saved = int(report.get("records_saved", 0))
+                    status = str(
+                        report.get("status", "FAILED")
+                    ).upper()
+                    errors = tuple(
+                        str(error)
+                        for error in report.get("errors", [])
+                    )
+
+                    persistence_status = (
+                        "SUCCESS"
+                        if status == "SUCCESS" and saved > 0
+                        else "PARTIAL"
+                        if saved > 0
+                        else "NOT_SAVED"
+                    )
+
+                    results[name] = PipelineResult(
+                        source=name,
+                        collection_status=status,
+                        persistence_status=persistence_status,
+                        collected_records=saved,
+                        saved_records=saved,
+                        errors=errors,
                     )
                     continue
 

@@ -145,6 +145,7 @@ def initialize_default_collectors(
     binance = None
     if include_binance:
         from src.data_sources.binance_spot import BinanceSpotCollector
+
         binance = BinanceSpotCollector()
 
     return register_existing_collectors(
@@ -217,16 +218,23 @@ def run_collection_pipeline(
                     )
                     collected = int(report.get("collected", 0))
                     failed = int(report.get("failed", 0))
-                    status = str(report.get("status", "FAILED")).upper()
+                    status = str(
+                        report.get("status", "FAILED")
+                    ).upper()
+
+                    if status == "SUCCESS" and failed == 0:
+                        persistence_status = (
+                            "SUCCESS" if collected > 0 else "NOT_SAVED"
+                        )
+                    elif collected > 0:
+                        persistence_status = "PARTIAL"
+                    else:
+                        persistence_status = "NOT_SAVED"
 
                     results[name] = PipelineResult(
                         source=name,
                         collection_status=status,
-                        persistence_status=(
-                            "SUCCESS" if collected > 0 else
-                            "PARTIAL" if status == "PARTIAL" else
-                            "NOT_SAVED"
-                        ),
+                        persistence_status=persistence_status,
                         collected_records=collected,
                         saved_records=collected,
                         errors=errors,

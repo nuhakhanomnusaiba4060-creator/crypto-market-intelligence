@@ -186,4 +186,5 @@ __all__ = [
     "CBBIDataError",
     "parse_cbbi_history",
     "fetch_cbbi_history",
+    "analyze_cycle_with_cbbi",
 ]

@@ -293,5 +293,3 @@ __all__ = [
     "run_collection_pipeline",
     "close_collectors",
 ]
-
-Commit message: "Integrate collection validation and database persistence pipeline"

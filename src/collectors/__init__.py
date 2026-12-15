@@ -1,4 +1,3 @@
-ফাইল: "src/collectors/__init__.py"
 
 """Central collector registry and data collection pipeline."""
 
@@ -109,6 +108,7 @@ def register_existing_collectors(
     *,
     defillama: Any = None,
     rss: Any = None,
+    binance: Any = None,
     replace: bool = False,
 ) -> tuple[str, ...]:
     registered = []
@@ -116,6 +116,7 @@ def register_existing_collectors(
     for name, collector in (
         ("defillama", defillama),
         ("rss", rss),
+        ("binance_spot", binance),
     ):
         if collector is not None:
             collector_registry.register(
@@ -132,6 +133,7 @@ def initialize_default_collectors(
     *,
     include_defillama: bool = True,
     include_rss: bool = True,
+    include_binance: bool = False,
     replace: bool = False,
 ) -> tuple[str, ...]:
     from src.data_sources.defillama.collector import DeFiLlamaCollector
@@ -140,9 +142,15 @@ def initialize_default_collectors(
     defillama = DeFiLlamaCollector() if include_defillama else None
     rss = RSSNewsCollector() if include_rss else None
 
+    binance = None
+    if include_binance:
+        from src.data_sources.binance_spot import BinanceSpotCollector
+        binance = BinanceSpotCollector()
+
     return register_existing_collectors(
         defillama=defillama,
         rss=rss,
+        binance=binance,
         replace=replace,
     )
 
@@ -152,6 +160,9 @@ def run_collection_pipeline(
     session_factory: Any = None,
     include_defillama: bool = True,
     include_rss: bool = True,
+    include_binance: bool = False,
+    binance_limit: int = 100,
+    binance_timeframe: str = "1h",
 ) -> dict[str, PipelineResult]:
     """Collect, validate and persist available free data sources."""
 
@@ -178,6 +189,11 @@ def run_collection_pipeline(
     if include_rss:
         instances["rss"] = RSSNewsCollector()
 
+    if include_binance:
+        from src.data_sources.binance_spot import BinanceSpotCollector
+
+        instances["binance_spot"] = BinanceSpotCollector()
+
     for name, collector in instances.items():
         registry.register(name, collector)
 
@@ -188,72 +204,114 @@ def run_collection_pipeline(
             collector = registry.get(name)
 
             try:
-                report = collector.collect_all()
-
-                if name == "defillama":
-                    quality = DeFiLlamaQualityValidator().validate(report)
-
-                    valid_datasets = {
-                        dataset_name: dataset
-                        for dataset_name, dataset in report.datasets.items()
-                        if quality.datasets[dataset_name].valid
-                    }
-
-                    quality_errors = {
-                        dataset_name: "; ".join(
-                            issue.message
-                            for issue in quality.datasets[dataset_name].issues
-                            if issue.severity == "ERROR"
-                        )
-                        for dataset_name in report.datasets
-                        if not quality.datasets[dataset_name].valid
-                    }
-
-                    report = replace(
-                        report,
-                        datasets=valid_datasets,
-                        errors={
-                            **report.errors,
-                            **quality_errors,
-                        },
-                    )
-
-                    if not report.datasets:
-                        raise ValueError(
-                            "No valid DeFiLlama datasets available."
-                        )
-
+                if name == "binance_spot":
                     with session_scope(session_factory) as session:
-                        saved = persist_defillama(session, report)
+                        report = collector.collect(
+                            session,
+                            limit=binance_limit,
+                            timeframe=binance_timeframe,
+                        )
+
+                    errors = tuple(
+                        str(error) for error in report.get("errors", [])
+                    )
+                    collected = int(report.get("collected", 0))
+                    failed = int(report.get("failed", 0))
+                    status = str(report.get("status", "FAILED")).upper()
 
                     results[name] = PipelineResult(
                         source=name,
-                        collection_status=(
-                            "PARTIAL" if report.errors else "SUCCESS"
+                        collection_status=status,
+                        persistence_status=(
+                            "SUCCESS" if collected > 0 else
+                            "PARTIAL" if status == "PARTIAL" else
+                            "NOT_SAVED"
                         ),
-                        persistence_status=saved.status,
-                        collected_records=saved.saved_records,
-                        saved_records=saved.saved_records,
-                        errors=tuple(
-                            f"{key}: {value}"
-                            for key, value in report.errors.items()
-                        ),
+                        collected_records=collected,
+                        saved_records=collected,
+                        errors=errors,
                     )
 
-                elif name == "rss":
-                    with session_scope(session_factory) as session:
-                        saved = persist_rss(session, report)
+                else:
+                    report = collector.collect_all()
 
-                    results[name] = PipelineResult(
-                        source=name,
-                        collection_status=(
-                            "PARTIAL" if report.failed_sources else "SUCCESS"
-                        ),
-                        persistence_status=saved.status,
-                        collected_records=report.collected_count,
-                        saved_records=saved.saved_articles,
-                        errors=tuple(report.failed_sources),
-                    )
+                    if name == "defillama":
+                        quality = DeFiLlamaQualityValidator().validate(
+                            report
+                        )
+
+                        original_record_count = sum(
+                            len(dataset.data)
+                            for dataset in report.datasets.values()
+                            if hasattr(dataset, "data")
+                            and isinstance(dataset.data, (list, tuple))
+                        )
+
+                        valid_datasets = {
+                            dataset_name: dataset
+                            for dataset_name, dataset in report.datasets.items()
+                            if quality.datasets[dataset_name].valid
+                        }
+
+                        quality_errors = {
+                            dataset_name: "; ".join(
+                                issue.message
+                                for issue in quality.datasets[
+                                    dataset_name
+                                ].issues
+                                if issue.severity == "ERROR"
+                            )
+                            for dataset_name in report.datasets
+                            if not quality.datasets[dataset_name].valid
+                        }
+
+                        report = replace(
+                            report,
+                            datasets=valid_datasets,
+                            errors={
+                                **report.errors,
+                                **quality_errors,
+                            },
+                        )
+
+                        if not report.datasets:
+                            raise ValueError(
+                                "No valid DeFiLlama datasets available."
+                            )
+
+                        with session_scope(session_factory) as session:
+                            saved = persist_defillama(session, report)
+
+                        results[name] = PipelineResult(
+                            source=name,
+                            collection_status=(
+                                "PARTIAL" if report.errors else "SUCCESS"
+                            ),
+                            persistence_status=saved.status,
+                            collected_records=original_record_count,
+                            saved_records=saved.saved_records,
+                            errors=tuple(
+                                f"{key}: {value}"
+                                for key, value in report.errors.items()
+                            ),
+                        )
+
+                    elif name == "rss":
+                        with session_scope(session_factory) as session:
+                            saved = persist_rss(session, report)
+
+                        results[name] = PipelineResult(
+                            source=name,
+                            collection_status=(
+                                "PARTIAL"
+                                if report.failed_sources
+                                else "SUCCESS"
+                            ),
+                            persistence_status=saved.status,
+                            collected_records=report.collected_count,
+                            saved_records=saved.saved_articles,
+                            errors=tuple(report.failed_sources),
+                        )
 
             except Exception as exc:
                 results[name] = PipelineResult(
@@ -269,7 +327,10 @@ def run_collection_pipeline(
         for collector in instances.values():
             close = getattr(collector, "close", None)
             if callable(close):
-                close()
+                try:
+                    close()
+                except Exception:
+                    pass
 
     return results
 

@@ -3,7 +3,14 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from datetime import datetime, timezone
+
+# Ensure repository root is available for Streamlit Cloud imports.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 import pandas as pd
 import plotly.express as px
@@ -143,9 +150,10 @@ def show_analysis(result, symbol):
     a, b, c, d = st.columns(4)
     a.metric("বর্তমান দাম", money(indicators.get("current_price")))
     b.metric("ঝুঁকি স্কোর", f"{risk}/100")
-    c.metric("বাজারের অবস্থা", market_status_text(
-        result.get("market_condition")
-    ))
+    c.metric(
+        "বাজারের অবস্থা",
+        market_status_text(result.get("market_condition")),
+    )
     d.metric("সিদ্ধান্ত", decision_text(decision))
 
     st.write(f"**ঝুঁকির মাত্রা:** {risk_text(result.get('risk_level'))}")
@@ -174,22 +182,26 @@ def show_analysis(result, symbol):
 
 try:
     with session_scope() as session:
-        # --------------------------------------------------
+
         # 1. MARKET OVERVIEW
-        # --------------------------------------------------
         st.header("১. এখন মার্কেট কোন অবস্থায়?")
 
         market_data = {}
+
         for symbol in ("BTC", "ETH"):
             asset, candles = latest_candles(session, symbol)
+
             if candles:
                 latest = candles[-1]
                 previous = candles[-2] if len(candles) > 1 else None
                 change = None
+
                 if previous and float(previous.close_price) > 0:
                     change = (
-                        (float(latest.close_price) /
-                         float(previous.close_price)) - 1
+                        (
+                            float(latest.close_price)
+                            / float(previous.close_price)
+                        ) - 1
                     ) * 100
 
                 market_data[symbol] = {
@@ -235,22 +247,26 @@ try:
 
         st.divider()
 
-        # --------------------------------------------------
         # 2. INTELLIGENCE ENGINE
-        # --------------------------------------------------
         st.header("২. বাজারের ঝুঁকি ও সিদ্ধান্ত")
 
         col1, col2 = st.columns(2)
 
         with col1:
             btc_result = run_market_intelligence(
-                session, symbol="BTC", timeframe="1d", save=False
+                session,
+                symbol="BTC",
+                timeframe="1d",
+                save=False,
             )
             show_analysis(btc_result, "BTC")
 
         with col2:
             eth_result = run_market_intelligence(
-                session, symbol="ETH", timeframe="1d", save=False
+                session,
+                symbol="ETH",
+                timeframe="1d",
+                save=False,
             )
             show_analysis(eth_result, "ETH")
 
@@ -262,14 +278,14 @@ try:
 
         st.divider()
 
-        # --------------------------------------------------
         # 3. PRICE CHART
-        # --------------------------------------------------
         st.header("৩. Bitcoin ও Ethereum Price History")
 
         chart_symbol = st.selectbox("কোন Coin দেখবেন?", ["BTC", "ETH"])
         _, chart_candles = latest_candles(
-            session, chart_symbol, limit=200
+            session,
+            chart_symbol,
+            limit=200,
         )
 
         if chart_candles:
@@ -302,12 +318,11 @@ try:
 
         st.divider()
 
-        # --------------------------------------------------
         # 4. ETF INTELLIGENCE
-        # --------------------------------------------------
         st.header("৪. ETF ও Institutional Flow")
 
         etf_rows = latest_rows(session, EtfFlow, 10)
+
         if etf_rows:
             st.dataframe(
                 pd.DataFrame([
@@ -328,12 +343,11 @@ try:
 
         st.divider()
 
-        # --------------------------------------------------
         # 5. MACRO ECONOMY
-        # --------------------------------------------------
         st.header("৫. Global Economy ও Macro")
 
         macro_rows = latest_rows(session, MacroData, 10)
+
         if macro_rows:
             st.dataframe(
                 pd.DataFrame([
@@ -350,6 +364,7 @@ try:
             )
         else:
             macro_metrics = latest_rows(session, MacroMetric, 10)
+
             if macro_metrics:
                 st.dataframe(
                     pd.DataFrame([
@@ -369,12 +384,11 @@ try:
 
         st.divider()
 
-        # --------------------------------------------------
         # 6. STABLECOIN INTELLIGENCE
-        # --------------------------------------------------
         st.header("৬. Stablecoin Market")
 
         stable_rows = latest_rows(session, StablecoinMetric, 10)
+
         if stable_rows:
             st.dataframe(
                 pd.DataFrame([
@@ -396,12 +410,11 @@ try:
 
         st.divider()
 
-        # --------------------------------------------------
         # 7. DEFI INTELLIGENCE
-        # --------------------------------------------------
         st.header("৭. DeFi, TVL ও Revenue")
 
         defi_rows = latest_rows(session, DefiMetric, 10)
+
         if defi_rows:
             st.dataframe(
                 pd.DataFrame([
@@ -423,12 +436,11 @@ try:
 
         st.divider()
 
-        # --------------------------------------------------
         # 8. EXCHANGE LIQUIDITY
-        # --------------------------------------------------
         st.header("৮. Exchange Liquidity ও Flow")
 
         exchange_rows = latest_rows(session, ExchangeFlow, 10)
+
         if exchange_rows:
             st.dataframe(
                 pd.DataFrame([
@@ -450,9 +462,7 @@ try:
 
         st.divider()
 
-        # --------------------------------------------------
         # 9. SENTIMENT & CYCLE
-        # --------------------------------------------------
         st.header("৯. Market Psychology ও Crypto Cycle")
 
         sentiment_rows = latest_rows(session, SentimentMetric, 10)
@@ -462,6 +472,7 @@ try:
 
         with left:
             st.subheader("Market Sentiment")
+
             if sentiment_rows:
                 st.dataframe(
                     pd.DataFrame([
@@ -481,6 +492,7 @@ try:
 
         with right:
             st.subheader("Crypto Cycle")
+
             if cycle_rows:
                 st.dataframe(
                     pd.DataFrame([
@@ -500,13 +512,13 @@ try:
 
         st.divider()
 
-        # --------------------------------------------------
         # 10. NEWS INTELLIGENCE
-        # --------------------------------------------------
         st.header("১০. সর্বশেষ Crypto ও Global News")
 
         news_rows = latest_rows(
-            session, NewsArticle, 10,
+            session,
+            NewsArticle,
+            10,
             order_column=NewsArticle.published_at,
         )
 
@@ -517,15 +529,17 @@ try:
                     f"Category: {article.category} | "
                     f"Published: {article.published_at or 'সময় নেই'}"
                 )
+
                 if article.url:
-                    st.markdown(f"[সম্পূর্ণ সংবাদ পড়ুন]({article.url})")
+                    st.markdown(
+                        f"[সম্পূর্ণ সংবাদ পড়ুন]({article.url})"
+                    )
+
                 st.divider()
         else:
             st.info("News Data এখনও পাওয়া যায়নি।")
 
-        # --------------------------------------------------
         # 11. HISTORICAL DECISIONS
-        # --------------------------------------------------
         st.header("১১. Historical Market Decisions")
 
         signal_rows = list(
@@ -553,19 +567,21 @@ try:
         else:
             st.info("আগের কোনো Market Decision সংরক্ষিত নেই।")
 
-        # --------------------------------------------------
         # 12. DATA QUALITY & COLLECTION STATUS
-        # --------------------------------------------------
         st.header("১২. Data Collection ও Data Quality")
 
         log_col1, log_col2 = st.columns(2)
 
         with log_col1:
             st.subheader("Collection Logs")
+
             collection_rows = latest_rows(
-                session, CollectionLog, 10,
+                session,
+                CollectionLog,
+                10,
                 order_column=CollectionLog.started_at,
             )
+
             if collection_rows:
                 st.dataframe(
                     pd.DataFrame([
@@ -586,10 +602,14 @@ try:
 
         with log_col2:
             st.subheader("Data Quality Logs")
+
             quality_rows = latest_rows(
-                session, DataQualityLog, 10,
+                session,
+                DataQualityLog,
+                10,
                 order_column=DataQualityLog.checked_at,
             )
+
             if quality_rows:
                 st.dataframe(
                     pd.DataFrame([

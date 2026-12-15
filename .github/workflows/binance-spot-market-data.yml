@@ -33,12 +33,13 @@ concurrency:
 
 jobs:
   collect:
-    name: Binance Spot and ETF Data Collection
+    name: Binance Spot, ETF and Macro Data Collection
     runs-on: ubuntu-latest
     timeout-minutes: 360
 
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
       COLLECTION_MODE: ${{ inputs.mode || 'latest' }}
       BACKFILL_START: ${{ inputs.start_date }}
       BACKFILL_END: ${{ inputs.end_date }}
@@ -178,5 +179,51 @@ jobs:
 
           print(
               "Farside ETF collection and database persistence successful."
+          )
+          PY
+
+      - name: Collect FRED macroeconomic indicators
+        run: |
+          python - <<'PY'
+          import json
+          from dataclasses import asdict
+
+          from src.collectors import run_collection_pipeline
+
+          results = run_collection_pipeline(
+              include_defillama=False,
+              include_rss=False,
+              include_binance=False,
+              include_fred=True,
+          )
+
+          result = results.get("fred_macro")
+
+          if result is None:
+              raise RuntimeError(
+                  "FRED collector did not return a result."
+              )
+
+          print(json.dumps(asdict(result), indent=2, default=str))
+
+          if result.collection_status not in ("SUCCESS", "PARTIAL"):
+              raise RuntimeError(
+                  "FRED collection failed: "
+                  + "; ".join(result.errors)
+              )
+
+          if result.saved_records <= 0:
+              raise RuntimeError(
+                  "FRED collector saved zero observations."
+              )
+
+          if result.persistence_status not in ("SUCCESS", "PARTIAL"):
+              raise RuntimeError(
+                  "FRED database persistence failed: "
+                  + result.persistence_status
+              )
+
+          print(
+              "FRED macroeconomic collection and database persistence successful."
           )
           PY

@@ -1,8 +1,8 @@
-
 """Bengali Crypto Market Intelligence Dashboard."""
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from datetime import datetime, timezone
@@ -15,8 +15,11 @@ if str(PROJECT_ROOT) not in sys.path:
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import desc, select
 
+from config.settings import settings
 from src.database.models import (
     Asset,
     MarketData,
@@ -50,6 +53,26 @@ st.caption("তথ্যভিত্তিক বাজার বিশ্লে
 
 if st.button("🔄 Dashboard Refresh"):
     st.rerun()
+
+
+@st.cache_resource(show_spinner="Database তৈরি ও যাচাই করা হচ্ছে...")
+def apply_database_migrations() -> str:
+    """Apply all pending database migrations before dashboard queries."""
+
+    database_url = settings.database_url
+
+    if not database_url:
+        raise RuntimeError(
+            "DATABASE_URL পাওয়া যায়নি। Streamlit Secrets-এ DATABASE_URL সেট করুন।"
+        )
+
+    # Alembic env.py reads DATABASE_URL from the environment.
+    os.environ["DATABASE_URL"] = database_url
+
+    alembic_config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    command.upgrade(alembic_config, "head")
+
+    return "Database migration সফল হয়েছে।"
 
 
 def money(value):
@@ -181,6 +204,10 @@ def show_analysis(result, symbol):
 
 
 try:
+    # Run migrations before accessing any database table.
+    migration_status = apply_database_migrations()
+    st.success(migration_status)
+
     with session_scope() as session:
 
         # 1. MARKET OVERVIEW

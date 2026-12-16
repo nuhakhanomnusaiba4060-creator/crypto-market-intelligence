@@ -83,29 +83,30 @@ jobs:
           factory = get_session_factory()
           collector = BinanceSpotCollector(workers=8)
 
+          def check_result(result, label):
+              print(json.dumps(result, indent=2, default=str))
+              if result.get("status") not in ("SUCCESS", "PARTIAL"):
+                  raise RuntimeError(f"{label} failed.")
+
           try:
               with factory() as session:
+                  now = datetime.now(timezone.utc)
+
                   if mode == "backfill":
-                      start_value = os.environ.get("BACKFILL_START")
                       end_value = os.environ.get("BACKFILL_END")
+                      start_value = os.environ.get("BACKFILL_START")
 
                       end = (
-                          datetime.fromisoformat(
-                              end_value.replace("Z", "+00:00")
-                          )
-                          if end_value
-                          else datetime.now(timezone.utc)
+                          datetime.fromisoformat(end_value.replace("Z", "+00:00"))
+                          if end_value else now
                       )
 
                       start = (
-                          datetime.fromisoformat(
-                              start_value.replace("Z", "+00:00")
-                          )
-                          if start_value
-                          else end - timedelta(days=365)
+                          datetime.fromisoformat(start_value.replace("Z", "+00:00"))
+                          if start_value else end - timedelta(days=365)
                       )
 
-                      result = collector.backfill(
+                      hourly = collector.backfill(
                           session,
                           start=start,
                           end=end,
@@ -113,28 +114,44 @@ jobs:
                           timeframe="1h",
                           max_candles_per_symbol=10000,
                       )
+                      check_result(hourly, "Hourly historical collection")
+
+                      daily_start = end - timedelta(days=400)
+
+                      daily = collector.backfill(
+                          session,
+                          start=daily_start,
+                          end=end,
+                          limit=500,
+                          timeframe="1d",
+                          max_candles_per_symbol=450,
+                          base_assets={"BTC", "ETH"},
+                      )
+                      check_result(daily, "BTC/ETH daily historical collection")
 
                   elif mode == "latest":
-                      result = collector.collect(
+                      hourly = collector.collect(
                           session,
                           limit=500,
                           timeframe="1h",
                       )
+                      check_result(hourly, "Hourly collection")
+
+                      # Daily candles are collected once per UTC day.
+                      if now.hour == 0:
+                          daily = collector.collect(
+                              session,
+                              limit=500,
+                              timeframe="1d",
+                          )
+                          check_result(daily, "Daily collection")
 
                   else:
-                      raise ValueError(
-                          f"Unsupported collection mode: {mode}"
-                      )
-
-                  print(json.dumps(result, indent=2, default=str))
-
-                  if result.get("status") != "SUCCESS":
-                      raise RuntimeError(
-                          "Binance collection did not complete successfully."
-                      )
+                      raise ValueError(f"Unsupported collection mode: {mode}")
 
           finally:
               collector.close()
+          PY
 
       - name: Collect Farside BTC and ETH ETF flows
         run: |
@@ -154,16 +171,13 @@ jobs:
           result = results.get("farside_etf")
 
           if result is None:
-              raise RuntimeError(
-                  "Farside ETF collector did not return a result."
-              )
+              raise RuntimeError("Farside ETF collector did not return a result.")
 
           print(json.dumps(asdict(result), indent=2, default=str))
 
           if result.collection_status != "SUCCESS":
               raise RuntimeError(
-                  "Farside ETF collection failed: "
-                  + "; ".join(result.errors)
+                  "Farside ETF collection failed: " + "; ".join(result.errors)
               )
 
           if result.persistence_status != "SUCCESS":
@@ -173,13 +187,9 @@ jobs:
               )
 
           if result.saved_records <= 0:
-              raise RuntimeError(
-                  "Farside ETF collector saved zero records."
-              )
+              raise RuntimeError("Farside ETF collector saved zero records.")
 
-          print(
-              "Farside ETF collection and database persistence successful."
-          )
+          print("Farside ETF collection and database persistence successful.")
           PY
 
       - name: Collect FRED macroeconomic indicators
@@ -200,22 +210,17 @@ jobs:
           result = results.get("fred_macro")
 
           if result is None:
-              raise RuntimeError(
-                  "FRED collector did not return a result."
-              )
+              raise RuntimeError("FRED collector did not return a result.")
 
           print(json.dumps(asdict(result), indent=2, default=str))
 
           if result.collection_status not in ("SUCCESS", "PARTIAL"):
               raise RuntimeError(
-                  "FRED collection failed: "
-                  + "; ".join(result.errors)
+                  "FRED collection failed: " + "; ".join(result.errors)
               )
 
           if result.saved_records <= 0:
-              raise RuntimeError(
-                  "FRED collector saved zero observations."
-              )
+              raise RuntimeError("FRED collector saved zero observations.")
 
           if result.persistence_status not in ("SUCCESS", "PARTIAL"):
               raise RuntimeError(
@@ -223,7 +228,5 @@ jobs:
                   + result.persistence_status
               )
 
-          print(
-              "FRED macroeconomic collection and database persistence successful."
-          )
+          print("FRED macroeconomic collection and database persistence successful.")
           PY

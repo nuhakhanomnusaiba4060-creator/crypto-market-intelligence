@@ -32,8 +32,19 @@ EXCLUDED_BASE_ASSETS = {
 LEVERAGED_SUFFIXES = ("UP", "DOWN", "BULL", "BEAR")
 
 TIMEFRAME_MAP = {
-    "1m", "5m", "15m", "30m", "1h", "2h", "4h",
-    "6h", "8h", "12h", "1d", "3d", "1w",
+    "1m": 60_000,
+    "5m": 300_000,
+    "15m": 900_000,
+    "30m": 1_800_000,
+    "1h": 3_600_000,
+    "2h": 7_200_000,
+    "4h": 14_400_000,
+    "6h": 21_600_000,
+    "8h": 28_800_000,
+    "12h": 43_200_000,
+    "1d": 86_400_000,
+    "3d": 259_200_000,
+    "1w": 604_800_000,
 }
 
 
@@ -134,6 +145,16 @@ class BinanceSpotCollector:
 
         return True
 
+    @staticmethod
+    def _database_asset_symbol(item: dict[str, Any]) -> str:
+        """Keep BTC and ETH symbols consistent with the dashboard."""
+        base = str(item["base_asset"]).upper()
+
+        if base in {"BTC", "ETH"}:
+            return base
+
+        return str(item["symbol"]).upper()
+
     def get_top_spot_symbols(
         self,
         limit: int = 500,
@@ -226,7 +247,6 @@ class BinanceSpotCollector:
             ),
         }
 
-    
     def backfill(
         self,
         session: Session,
@@ -236,8 +256,9 @@ class BinanceSpotCollector:
         limit: int = 500,
         timeframe: str = "1h",
         max_candles_per_symbol: int = 10000,
+        base_assets: set[str] | None = None,
     ) -> dict[str, Any]:
-        """Backfill historical closed OHLCV candles for eligible Spot pairs."""
+        """Backfill historical closed OHLCV candles."""
 
         if timeframe not in TIMEFRAME_MAP:
             raise ValueError(f"Unsupported timeframe: {timeframe}")
@@ -247,6 +268,7 @@ class BinanceSpotCollector:
 
         if start.tzinfo is None:
             start = start.replace(tzinfo=timezone.utc)
+
         if end.tzinfo is None:
             end = end.replace(tzinfo=timezone.utc)
 
@@ -258,22 +280,6 @@ class BinanceSpotCollector:
 
         if max_candles_per_symbol < 1:
             raise ValueError("max_candles_per_symbol must be positive.")
-
-        interval_ms = {
-            "1m": 60_000,
-            "5m": 300_000,
-            "15m": 900_000,
-            "30m": 1_800_000,
-            "1h": 3_600_000,
-            "2h": 7_200_000,
-            "4h": 14_400_000,
-            "6h": 21_600_000,
-            "8h": 28_800_000,
-            "12h": 43_200_000,
-            "1d": 86_400_000,
-            "3d": 259_200_000,
-            "1w": 604_800_000,
-        }[timeframe]
 
         assets = AssetRepository(session)
         sources = DataSourceRepository(session)
@@ -297,6 +303,13 @@ class BinanceSpotCollector:
 
         symbols = self.get_top_spot_symbols(limit=limit)
 
+        if base_assets:
+            requested = {item.upper() for item in base_assets}
+            symbols = [
+                item for item in symbols
+                if item["base_asset"].upper() in requested
+            ]
+
         result = {
             "status": "SUCCESS",
             "source": self.SOURCE_KEY,
@@ -312,17 +325,19 @@ class BinanceSpotCollector:
         start_ms = int(start.timestamp() * 1000)
         end_ms = int(end.timestamp() * 1000)
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        interval_ms = TIMEFRAME_MAP[timeframe]
 
         try:
             for item in symbols:
                 symbol = item["symbol"]
 
                 try:
-                    asset = assets.get_by_symbol(symbol)
+                    asset_symbol = self._database_asset_symbol(item)
+                    asset = assets.get_by_symbol(asset_symbol)
 
                     if asset is None:
                         asset = assets.create(
-                            symbol=symbol,
+                            symbol=asset_symbol,
                             name=item["base_asset"],
                             asset_type="cryptocurrency",
                             is_active=True,
@@ -361,7 +376,6 @@ class BinanceSpotCollector:
                             closed_ms = int(row[6])
                             last_open_ms = opened_ms
 
-                            # Never store an unfinished candle.
                             if closed_ms >= now_ms:
                                 continue
 
@@ -428,8 +442,7 @@ class BinanceSpotCollector:
                         f"{symbol}: {type(exc).__name__}: {str(exc)[:200]}"
                     )
                     logger.exception(
-                        "Binance historical backfill failed for %s",
-                        symbol,
+                        "Binance historical collection failed."
                     )
 
             if result["failed"] and not result["collected"]:
@@ -440,12 +453,12 @@ class BinanceSpotCollector:
             source.last_success_at = datetime.now(timezone.utc)
             session.commit()
 
-            result["finished_at"] = datetime.now(timezone.utc).isoformat()
-            return result
-
         except Exception:
             session.rollback()
             raise
+
+        result["finished_at"] = datetime.now(timezone.utc).isoformat()
+        return result
 
     def collect(
         self,
@@ -454,6 +467,8 @@ class BinanceSpotCollector:
         limit: int = 500,
         timeframe: str = "1h",
     ) -> dict[str, Any]:
+        """Collect the latest closed candle for each eligible pair."""
+
         if timeframe not in TIMEFRAME_MAP:
             raise ValueError(f"Unsupported timeframe: {timeframe}")
 
@@ -461,44 +476,44 @@ class BinanceSpotCollector:
         sources = DataSourceRepository(session)
         market_data = MarketDataRepository(session)
 
+        source = sources.get_by_key(self.SOURCE_KEY)
+
+        if source is None:
+            source = sources.create(
+                source_key=self.SOURCE_KEY,
+                name=self.SOURCE_NAME,
+                source_type="exchange_api",
+                base_url=self.base_url,
+                is_active=True,
+                config={
+                    "market": "spot",
+                    "quote_asset": "USDT",
+                    "ranking": "24h_quote_volume",
+                },
+            )
+
+        symbols = self.get_top_spot_symbols(limit=limit)
+
+        result = {
+            "status": "SUCCESS",
+            "source": self.SOURCE_KEY,
+            "timeframe": timeframe,
+            "requested_limit": limit,
+            "eligible_pairs": len(symbols),
+            "collected": 0,
+            "failed": 0,
+            "skipped": 0,
+            "errors": [],
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        def fetch_one(item):
+            return item, self._fetch_latest_closed_candle(
+                item["symbol"],
+                timeframe,
+            )
+
         try:
-            source = sources.get_by_key(self.SOURCE_KEY)
-
-            if source is None:
-                source = sources.create(
-                    source_key=self.SOURCE_KEY,
-                    name=self.SOURCE_NAME,
-                    source_type="exchange_api",
-                    base_url=self.base_url,
-                    is_active=True,
-                    config={
-                        "market": "spot",
-                        "quote_asset": "USDT",
-                        "ranking": "24h_quote_volume",
-                    },
-                )
-
-            symbols = self.get_top_spot_symbols(limit=limit)
-
-            result = {
-                "status": "SUCCESS",
-                "source": self.SOURCE_KEY,
-                "timeframe": timeframe,
-                "requested_limit": limit,
-                "eligible_pairs": len(symbols),
-                "collected": 0,
-                "failed": 0,
-                "skipped": 0,
-                "errors": [],
-                "started_at": datetime.now(timezone.utc).isoformat(),
-            }
-
-            def fetch_one(item):
-                return item, self._fetch_latest_closed_candle(
-                    item["symbol"],
-                    timeframe,
-                )
-
             with ThreadPoolExecutor(
                 max_workers=self.workers
             ) as executor:
@@ -515,11 +530,12 @@ class BinanceSpotCollector:
                             result["skipped"] += 1
                             continue
 
-                        asset = assets.get_by_symbol(item["symbol"])
+                        asset_symbol = self._database_asset_symbol(item)
+                        asset = assets.get_by_symbol(asset_symbol)
 
                         if asset is None:
                             asset = assets.create(
-                                symbol=item["symbol"],
+                                symbol=asset_symbol,
                                 name=item["base_asset"],
                                 asset_type="cryptocurrency",
                                 is_active=True,

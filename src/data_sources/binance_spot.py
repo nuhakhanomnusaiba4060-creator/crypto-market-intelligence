@@ -257,6 +257,7 @@ class BinanceSpotCollector:
         timeframe: str = "1h",
         max_candles_per_symbol: int = 10000,
         base_assets: set[str] | None = None,
+        spot_symbols: set[str] | None = None,
     ) -> dict[str, Any]:
         """Backfill historical closed OHLCV candles."""
 
@@ -281,6 +282,11 @@ class BinanceSpotCollector:
         if max_candles_per_symbol < 1:
             raise ValueError("max_candles_per_symbol must be positive.")
 
+        if spot_symbols is not None and base_assets is not None:
+            raise ValueError(
+                "Use spot_symbols or base_assets, not both."
+            )
+
         assets = AssetRepository(session)
         sources = DataSourceRepository(session)
         market_data = MarketDataRepository(session)
@@ -303,11 +309,22 @@ class BinanceSpotCollector:
 
         symbols = self.get_top_spot_symbols(limit=limit)
 
-        if base_assets:
-            requested = {item.upper() for item in base_assets}
+        if spot_symbols is not None:
+            requested_symbols = {
+                item.upper() for item in spot_symbols
+            }
             symbols = [
                 item for item in symbols
-                if item["base_asset"].upper() in requested
+                if item["symbol"].upper() in requested_symbols
+            ]
+
+        elif base_assets is not None:
+            requested_assets = {
+                item.upper() for item in base_assets
+            }
+            symbols = [
+                item for item in symbols
+                if item["base_asset"].upper() in requested_assets
             ]
 
         result = {

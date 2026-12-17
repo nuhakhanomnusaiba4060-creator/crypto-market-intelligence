@@ -33,17 +33,22 @@ concurrency:
 
 jobs:
   collect:
-    name: Binance Spot, ETF and Macro Data Collection
+    name: Binance Spot Batch ${{ matrix.batch }}
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 300
+
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        batch: ${{ inputs.mode == 'backfill' && fromJSON('[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]') || fromJSON('[0]') }}
 
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
       COLLECTION_MODE: ${{ inputs.mode || 'latest' }}
       BACKFILL_START: ${{ inputs.start_date }}
       BACKFILL_END: ${{ inputs.end_date }}
-
+      BATCH_INDEX: ${{ matrix.batch }}
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: init.defaultObjectFormat
       GIT_CONFIG_VALUE_0: sha256
@@ -80,8 +85,10 @@ jobs:
               raise RuntimeError("DATABASE_URL GitHub Secret is missing.")
 
           mode = os.environ.get("COLLECTION_MODE", "latest")
+          batch_index = int(os.environ.get("BATCH_INDEX", "0"))
+
           factory = get_session_factory()
-          collector = BinanceSpotCollector(workers=8)
+          collector = BinanceSpotCollector(workers=6)
 
           def check_result(result, label):
               print(json.dumps(result, indent=2, default=str))
@@ -97,37 +104,68 @@ jobs:
                       start_value = os.environ.get("BACKFILL_START")
 
                       end = (
-                          datetime.fromisoformat(end_value.replace("Z", "+00:00"))
+                          datetime.fromisoformat(
+                              end_value.replace("Z", "+00:00")
+                          )
                           if end_value else now
                       )
 
                       start = (
-                          datetime.fromisoformat(start_value.replace("Z", "+00:00"))
+                          datetime.fromisoformat(
+                              start_value.replace("Z", "+00:00")
+                          )
                           if start_value else end - timedelta(days=365)
                       )
 
-                      hourly = collector.backfill(
+                      if start.tzinfo is None:
+                          start = start.replace(tzinfo=timezone.utc)
+                      if end.tzinfo is None:
+                          end = end.replace(tzinfo=timezone.utc)
+
+                      start = start.astimezone(timezone.utc)
+                      end = end.astimezone(timezone.utc)
+
+                      if start >= end:
+                          raise ValueError("Backfill start must be before end.")
+
+                      # Divide the top 500 pairs into 20 batches.
+                      all_symbols = collector.get_top_spot_symbols(limit=500)
+                      batch_size = 25
+                      first = batch_index * batch_size
+                      selected = all_symbols[first:first + batch_size]
+
+                      if not selected:
+                          raise RuntimeError(
+                              f"No symbols found for batch {batch_index}."
+                          )
+
+                      selected_assets = {
+                          item["base_asset"].upper()
+                          for item in selected
+                      }
+
+                      print(
+                          f"Backfill batch {batch_index + 1}/20: "
+                          f"{len(selected)} pairs"
+                      )
+                      print("Assets:", sorted(selected_assets))
+
+                      result = collector.backfill(
                           session,
                           start=start,
                           end=end,
                           limit=500,
                           timeframe="1h",
                           max_candles_per_symbol=10000,
+                          base_assets=selected_assets,
                       )
-                      check_result(hourly, "Hourly historical collection")
 
-                      daily_start = end - timedelta(days=400)
+                      check_result(result, "Hourly historical batch")
 
-                      daily = collector.backfill(
-                          session,
-                          start=daily_start,
-                          end=end,
-                          limit=500,
-                          timeframe="1d",
-                          max_candles_per_symbol=450,
-                          base_assets={"BTC", "ETH"},
-                      )
-                      check_result(daily, "BTC/ETH daily historical collection")
+                      if result.get("failed", 0) > 0:
+                          raise RuntimeError(
+                              "Some symbols failed in this batch."
+                          )
 
                   elif mode == "latest":
                       hourly = collector.collect(
@@ -137,7 +175,6 @@ jobs:
                       )
                       check_result(hourly, "Hourly collection")
 
-                      # Daily candles are collected once per UTC day.
                       if now.hour == 0:
                           daily = collector.collect(
                               session,
@@ -147,8 +184,96 @@ jobs:
                           check_result(daily, "Daily collection")
 
                   else:
-                      raise ValueError(f"Unsupported collection mode: {mode}")
+                      raise ValueError(
+                          f"Unsupported collection mode: {mode}"
+                      )
 
+          finally:
+              collector.close()
+          PY
+
+  finalize:
+    name: BTC ETH Daily, ETF and Macro Collection
+    needs: collect
+    if: needs.collect.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+      COLLECTION_MODE: ${{ inputs.mode || 'latest' }}
+      BACKFILL_START: ${{ inputs.start_date }}
+      BACKFILL_END: ${{ inputs.end_date }}
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: init.defaultObjectFormat
+      GIT_CONFIG_VALUE_0: sha256
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Collect BTC and ETH daily historical data
+        if: env.COLLECTION_MODE == 'backfill'
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from datetime import datetime, timedelta, timezone
+
+          from src.data_sources.binance_spot import BinanceSpotCollector
+          from src.database.session import get_session_factory
+
+          end_value = os.environ.get("BACKFILL_END")
+          start_value = os.environ.get("BACKFILL_START")
+
+          end = (
+              datetime.fromisoformat(end_value.replace("Z", "+00:00"))
+              if end_value else datetime.now(timezone.utc)
+          )
+
+          if end.tzinfo is None:
+              end = end.replace(tzinfo=timezone.utc)
+          end = end.astimezone(timezone.utc)
+
+          daily_start = end - timedelta(days=400)
+
+          factory = get_session_factory()
+          collector = BinanceSpotCollector(workers=2)
+
+          try:
+              with factory() as session:
+                  result = collector.backfill(
+                      session,
+                      start=daily_start,
+                      end=end,
+                      limit=500,
+                      timeframe="1d",
+                      max_candles_per_symbol=450,
+                      base_assets={"BTC", "ETH"},
+                  )
+
+                  print(json.dumps(result, indent=2, default=str))
+
+                  if result.get("status") not in ("SUCCESS", "PARTIAL"):
+                      raise RuntimeError("BTC/ETH daily backfill failed.")
+
+                  if result.get("failed", 0) > 0:
+                      raise RuntimeError("BTC/ETH daily collection has failures.")
           finally:
               collector.close()
           PY
@@ -171,7 +296,7 @@ jobs:
           result = results.get("farside_etf")
 
           if result is None:
-              raise RuntimeError("Farside ETF collector did not return a result.")
+              raise RuntimeError("Farside ETF collector returned no result.")
 
           print(json.dumps(asdict(result), indent=2, default=str))
 
@@ -182,14 +307,14 @@ jobs:
 
           if result.persistence_status != "SUCCESS":
               raise RuntimeError(
-                  "Farside ETF database persistence failed: "
+                  "Farside ETF persistence failed: "
                   + result.persistence_status
               )
 
           if result.saved_records <= 0:
-              raise RuntimeError("Farside ETF collector saved zero records.")
+              raise RuntimeError("Farside ETF saved zero records.")
 
-          print("Farside ETF collection and database persistence successful.")
+          print("Farside ETF collection successful.")
           PY
 
       - name: Collect FRED macroeconomic indicators
@@ -210,7 +335,7 @@ jobs:
           result = results.get("fred_macro")
 
           if result is None:
-              raise RuntimeError("FRED collector did not return a result.")
+              raise RuntimeError("FRED collector returned no result.")
 
           print(json.dumps(asdict(result), indent=2, default=str))
 
@@ -220,7 +345,7 @@ jobs:
               )
 
           if result.saved_records <= 0:
-              raise RuntimeError("FRED collector saved zero observations.")
+              raise RuntimeError("FRED saved zero observations.")
 
           if result.persistence_status not in ("SUCCESS", "PARTIAL"):
               raise RuntimeError(
@@ -228,5 +353,5 @@ jobs:
                   + result.persistence_status
               )
 
-          print("FRED macroeconomic collection and database persistence successful.")
+          print("FRED macroeconomic collection successful.")
           PY

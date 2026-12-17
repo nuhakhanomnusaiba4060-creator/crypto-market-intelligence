@@ -92,8 +92,11 @@ jobs:
 
           def check_result(result, label):
               print(json.dumps(result, indent=2, default=str))
-              if result.get("status") not in ("SUCCESS", "PARTIAL"):
-                  raise RuntimeError(f"{label} failed.")
+              if result.get("status") != "SUCCESS":
+                  raise RuntimeError(f"{label} did not complete successfully.")
+
+              if result.get("failed", 0) > 0:
+                  raise RuntimeError(f"{label} contains failed symbols.")
 
           try:
               with factory() as session:
@@ -128,27 +131,29 @@ jobs:
                       if start >= end:
                           raise ValueError("Backfill start must be before end.")
 
-                      # Divide the top 500 pairs into 20 batches.
                       all_symbols = collector.get_top_spot_symbols(limit=500)
+
                       batch_size = 25
+                      total_batches = (len(all_symbols) + batch_size - 1) // batch_size
+
                       first = batch_index * batch_size
                       selected = all_symbols[first:first + batch_size]
 
                       if not selected:
                           raise RuntimeError(
-                              f"No symbols found for batch {batch_index}."
+                              f"No pairs found for batch {batch_index}."
                           )
 
-                      selected_assets = {
-                          item["base_asset"].upper()
+                      selected_symbols = {
+                          item["symbol"].upper()
                           for item in selected
                       }
 
                       print(
-                          f"Backfill batch {batch_index + 1}/20: "
-                          f"{len(selected)} pairs"
+                          f"Backfill batch {batch_index + 1}/{total_batches}"
                       )
-                      print("Assets:", sorted(selected_assets))
+                      print(f"Selected pairs: {len(selected_symbols)}")
+                      print("Pairs:", sorted(selected_symbols))
 
                       result = collector.backfill(
                           session,
@@ -157,14 +162,14 @@ jobs:
                           limit=500,
                           timeframe="1h",
                           max_candles_per_symbol=10000,
-                          base_assets=selected_assets,
+                          spot_symbols=selected_symbols,
                       )
 
                       check_result(result, "Hourly historical batch")
 
-                      if result.get("failed", 0) > 0:
+                      if result.get("eligible_pairs") != len(selected_symbols):
                           raise RuntimeError(
-                              "Some symbols failed in this batch."
+                              "Selected pair count does not match collector pair count."
                           )
 
                   elif mode == "latest":
@@ -239,7 +244,6 @@ jobs:
           from src.database.session import get_session_factory
 
           end_value = os.environ.get("BACKFILL_END")
-          start_value = os.environ.get("BACKFILL_START")
 
           end = (
               datetime.fromisoformat(end_value.replace("Z", "+00:00"))
@@ -269,7 +273,7 @@ jobs:
 
                   print(json.dumps(result, indent=2, default=str))
 
-                  if result.get("status") not in ("SUCCESS", "PARTIAL"):
+                  if result.get("status") != "SUCCESS":
                       raise RuntimeError("BTC/ETH daily backfill failed.")
 
                   if result.get("failed", 0) > 0:

@@ -1,4 +1,3 @@
-
 name: Binance Spot Market Data Collection
 
 on:
@@ -33,15 +32,16 @@ concurrency:
 
 jobs:
   collect:
-    name: Binance Spot Batch ${{ matrix.batch }}
+    name: Binance Batch ${{ matrix.batch }} Window ${{ matrix.window }}
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 30
 
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 8
       matrix:
         batch: ${{ inputs.mode == 'backfill' && fromJSON('[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]') || fromJSON('[0]') }}
+        window: ${{ inputs.mode == 'backfill' && fromJSON('[0,1,2,3,4,5,6,7,8,9,10,11]') || fromJSON('[0]') }}
 
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -49,6 +49,7 @@ jobs:
       BACKFILL_START: ${{ inputs.start_date }}
       BACKFILL_END: ${{ inputs.end_date }}
       BATCH_INDEX: ${{ matrix.batch }}
+      WINDOW_INDEX: ${{ matrix.window }}
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: init.defaultObjectFormat
       GIT_CONFIG_VALUE_0: sha256
@@ -86,12 +87,14 @@ jobs:
 
           mode = os.environ.get("COLLECTION_MODE", "latest")
           batch_index = int(os.environ.get("BATCH_INDEX", "0"))
+          window_index = int(os.environ.get("WINDOW_INDEX", "0"))
 
           factory = get_session_factory()
-          collector = BinanceSpotCollector(workers=6)
+          collector = BinanceSpotCollector(workers=4)
 
           def check_result(result, label):
               print(json.dumps(result, indent=2, default=str))
+
               if result.get("status") != "SUCCESS":
                   raise RuntimeError(f"{label} did not complete successfully.")
 
@@ -107,21 +110,18 @@ jobs:
                       start_value = os.environ.get("BACKFILL_START")
 
                       end = (
-                          datetime.fromisoformat(
-                              end_value.replace("Z", "+00:00")
-                          )
+                          datetime.fromisoformat(end_value.replace("Z", "+00:00"))
                           if end_value else now
                       )
 
                       start = (
-                          datetime.fromisoformat(
-                              start_value.replace("Z", "+00:00")
-                          )
+                          datetime.fromisoformat(start_value.replace("Z", "+00:00"))
                           if start_value else end - timedelta(days=365)
                       )
 
                       if start.tzinfo is None:
                           start = start.replace(tzinfo=timezone.utc)
+
                       if end.tzinfo is None:
                           end = end.replace(tzinfo=timezone.utc)
 
@@ -131,10 +131,23 @@ jobs:
                       if start >= end:
                           raise ValueError("Backfill start must be before end.")
 
+                      if (end - start).total_seconds() > 372 * 86400:
+                          raise ValueError("Maximum backfill range is 372 days.")
+
+                      window_start = start + timedelta(days=31 * window_index)
+                      window_end = min(window_start + timedelta(days=31), end)
+
+                      if window_start >= end:
+                          raise ValueError(
+                              f"Window {window_index} is outside the date range."
+                          )
+
                       all_symbols = collector.get_top_spot_symbols(limit=500)
 
                       batch_size = 25
-                      total_batches = (len(all_symbols) + batch_size - 1) // batch_size
+                      total_batches = (
+                          len(all_symbols) + batch_size - 1
+                      ) // batch_size
 
                       first = batch_index * batch_size
                       selected = all_symbols[first:first + batch_size]
@@ -150,18 +163,24 @@ jobs:
                       }
 
                       print(
-                          f"Backfill batch {batch_index + 1}/{total_batches}"
+                          f"Batch: {batch_index + 1}/{total_batches}"
+                      )
+                      print(
+                          f"Window: {window_index + 1}/12"
+                      )
+                      print(
+                          f"Date range: {window_start.isoformat()} "
+                          f"to {window_end.isoformat()}"
                       )
                       print(f"Selected pairs: {len(selected_symbols)}")
-                      print("Pairs:", sorted(selected_symbols))
 
                       result = collector.backfill(
                           session,
-                          start=start,
-                          end=end,
+                          start=window_start,
+                          end=window_end,
                           limit=500,
                           timeframe="1h",
-                          max_candles_per_symbol=10000,
+                          max_candles_per_symbol=1000,
                           spot_symbols=selected_symbols,
                       )
 
@@ -169,7 +188,7 @@ jobs:
 
                       if result.get("eligible_pairs") != len(selected_symbols):
                           raise RuntimeError(
-                              "Selected pair count does not match collector pair count."
+                              "Selected pair count does not match collector."
                           )
 
                   elif mode == "latest":
@@ -178,6 +197,7 @@ jobs:
                           limit=500,
                           timeframe="1h",
                       )
+
                       check_result(hourly, "Hourly collection")
 
                       if now.hour == 0:
@@ -186,6 +206,7 @@ jobs:
                               limit=500,
                               timeframe="1d",
                           )
+
                           check_result(daily, "Daily collection")
 
                   else:
@@ -252,8 +273,8 @@ jobs:
 
           if end.tzinfo is None:
               end = end.replace(tzinfo=timezone.utc)
-          end = end.astimezone(timezone.utc)
 
+          end = end.astimezone(timezone.utc)
           daily_start = end - timedelta(days=400)
 
           factory = get_session_factory()
@@ -277,7 +298,9 @@ jobs:
                       raise RuntimeError("BTC/ETH daily backfill failed.")
 
                   if result.get("failed", 0) > 0:
-                      raise RuntimeError("BTC/ETH daily collection has failures.")
+                      raise RuntimeError(
+                          "BTC/ETH daily collection has failures."
+                      )
           finally:
               collector.close()
           PY

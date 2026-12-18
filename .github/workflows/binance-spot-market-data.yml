@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: binance-spot-market-data
+  group: binance-spot-market-data-${{ github.event_name == 'schedule' && 'scheduled' || inputs.mode || 'latest' }}
   cancel-in-progress: false
 
 jobs:

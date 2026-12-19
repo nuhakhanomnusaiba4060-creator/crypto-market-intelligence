@@ -13,6 +13,7 @@ on:
         options:
           - latest
           - backfill
+          - daily_only
         default: latest
       start_date:
         description: "Backfill start (ISO 8601 UTC, optional)"
@@ -162,12 +163,8 @@ jobs:
                           for item in selected
                       }
 
-                      print(
-                          f"Batch: {batch_index + 1}/{total_batches}"
-                      )
-                      print(
-                          f"Window: {window_index + 1}/12"
-                      )
+                      print(f"Batch: {batch_index + 1}/{total_batches}")
+                      print(f"Window: {window_index + 1}/12")
                       print(
                           f"Date range: {window_start.isoformat()} "
                           f"to {window_end.isoformat()}"
@@ -208,6 +205,12 @@ jobs:
                           )
 
                           check_result(daily, "Daily collection")
+
+                  elif mode == "daily_only":
+                      print(
+                          "Daily-only mode: hourly collection skipped. "
+                          "BTC/ETH daily collection runs in finalize job."
+                      )
 
                   else:
                       raise ValueError(
@@ -254,7 +257,7 @@ jobs:
           python -m pip install -r requirements.txt
 
       - name: Collect BTC and ETH daily historical data
-        if: env.COLLECTION_MODE == 'backfill'
+        if: env.COLLECTION_MODE == 'backfill' || env.COLLECTION_MODE == 'daily_only'
         run: |
           python - <<'PY'
           import json
@@ -297,15 +300,34 @@ jobs:
                   if result.get("status") != "SUCCESS":
                       raise RuntimeError("BTC/ETH daily backfill failed.")
 
+                  if result.get("eligible_pairs") != 2:
+                      raise RuntimeError(
+                          "Expected exactly two eligible pairs (BTC and ETH), "
+                          f"found {result.get('eligible_pairs')}."
+                      )
+
                   if result.get("failed", 0) > 0:
                       raise RuntimeError(
                           "BTC/ETH daily collection has failures."
                       )
+
+                  if result.get("collected", 0) <= 0:
+                      raise RuntimeError(
+                          "BTC/ETH daily collection saved zero candles."
+                      )
+
+                  if result.get("skipped", 0) > 0:
+                      raise RuntimeError(
+                          "One or more BTC/ETH pairs returned zero candles."
+                      )
+
+                  print("BTC and ETH daily historical collection successful.")
           finally:
               collector.close()
           PY
 
       - name: Collect Farside BTC and ETH ETF flows
+        if: env.COLLECTION_MODE != 'daily_only'
         run: |
           python - <<'PY'
           import json
@@ -345,6 +367,7 @@ jobs:
           PY
 
       - name: Collect FRED macroeconomic indicators
+        if: env.COLLECTION_MODE != 'daily_only'
         run: |
           python - <<'PY'
           import json

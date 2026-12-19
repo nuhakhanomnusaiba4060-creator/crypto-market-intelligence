@@ -1,4 +1,3 @@
-
 """Binance public Spot market data collector."""
 
 from __future__ import annotations
@@ -66,6 +65,7 @@ class BinanceSpotCollector:
 
         self.base_url = base_url.rstrip("/")
         self.workers = workers
+
         self.client = httpx.Client(
             timeout=httpx.Timeout(timeout),
             headers={
@@ -82,6 +82,10 @@ class BinanceSpotCollector:
         endpoint: str,
         params: dict[str, Any] | None = None,
     ) -> Any:
+        retryable_statuses = {
+            408, 418, 425, 429, 500, 502, 503, 504
+        }
+
         for attempt in range(4):
             try:
                 response = self.client.get(
@@ -89,10 +93,22 @@ class BinanceSpotCollector:
                     params=params,
                 )
 
-                if response.status_code in (418, 429):
+                if response.status_code in retryable_statuses:
                     if attempt == 3:
                         response.raise_for_status()
-                    time.sleep(2 ** (attempt + 1))
+
+                    delay = min(2 ** (attempt + 1), 8)
+
+                    logger.warning(
+                        "Retryable Binance API response %s "
+                        "for %s; retry %s/3 in %ss.",
+                        response.status_code,
+                        endpoint,
+                        attempt + 1,
+                        delay,
+                    )
+
+                    time.sleep(delay)
                     continue
 
                 response.raise_for_status()
@@ -101,12 +117,27 @@ class BinanceSpotCollector:
             except (httpx.TimeoutException, httpx.NetworkError):
                 if attempt == 3:
                     raise
-                time.sleep(2 ** attempt)
 
-        raise RuntimeError(f"API request failed: {endpoint}")
+                delay = min(2 ** attempt, 8)
+
+                logger.warning(
+                    "Binance API network error for %s; "
+                    "retry %s/3 in %ss.",
+                    endpoint,
+                    attempt + 1,
+                    delay,
+                )
+
+                time.sleep(delay)
+
+        raise RuntimeError(
+            f"API request failed after retries: {endpoint}"
+        )
 
     @staticmethod
-    def _is_valid_spot_symbol(item: dict[str, Any]) -> bool:
+    def _is_valid_spot_symbol(
+        item: dict[str, Any],
+    ) -> bool:
         symbol = str(item.get("symbol", "")).upper()
         base = str(item.get("baseAsset", "")).upper()
 
@@ -137,7 +168,10 @@ class BinanceSpotCollector:
         if base in EXCLUDED_BASE_ASSETS:
             return False
 
-        if any(base.endswith(suffix) for suffix in LEVERAGED_SUFFIXES):
+        if any(
+            base.endswith(suffix)
+            for suffix in LEVERAGED_SUFFIXES
+        ):
             return False
 
         if base.endswith(("2L", "2S", "3L", "3S", "5L", "5S")):
@@ -146,8 +180,11 @@ class BinanceSpotCollector:
         return True
 
     @staticmethod
-    def _database_asset_symbol(item: dict[str, Any]) -> str:
+    def _database_asset_symbol(
+        item: dict[str, Any],
+    ) -> str:
         """Keep BTC and ETH symbols consistent with the dashboard."""
+
         base = str(item["base_asset"]).upper()
 
         if base in {"BTC", "ETH"}:
@@ -180,7 +217,9 @@ class BinanceSpotCollector:
                 continue
 
             try:
-                quote_volume = float(ticker.get("quoteVolume", 0))
+                quote_volume = float(
+                    ticker.get("quoteVolume", 0)
+                )
             except (TypeError, ValueError):
                 continue
 
@@ -217,7 +256,9 @@ class BinanceSpotCollector:
         if not rows:
             return None
 
-        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        now_ms = int(
+            datetime.now(timezone.utc).timestamp() * 1000
+        )
 
         closed = [
             row for row in rows
@@ -262,10 +303,14 @@ class BinanceSpotCollector:
         """Backfill historical closed OHLCV candles."""
 
         if timeframe not in TIMEFRAME_MAP:
-            raise ValueError(f"Unsupported timeframe: {timeframe}")
+            raise ValueError(
+                f"Unsupported timeframe: {timeframe}"
+            )
 
         if not isinstance(start, datetime) or not isinstance(end, datetime):
-            raise TypeError("start and end must be datetime objects.")
+            raise TypeError(
+                "start and end must be datetime objects."
+            )
 
         if start.tzinfo is None:
             start = start.replace(tzinfo=timezone.utc)
@@ -277,10 +322,14 @@ class BinanceSpotCollector:
         end = end.astimezone(timezone.utc)
 
         if start >= end:
-            raise ValueError("start must be earlier than end.")
+            raise ValueError(
+                "start must be earlier than end."
+            )
 
         if max_candles_per_symbol < 1:
-            raise ValueError("max_candles_per_symbol must be positive.")
+            raise ValueError(
+                "max_candles_per_symbol must be positive."
+            )
 
         if spot_symbols is not None and base_assets is not None:
             raise ValueError(
@@ -313,6 +362,7 @@ class BinanceSpotCollector:
             requested_symbols = {
                 item.upper() for item in spot_symbols
             }
+
             symbols = [
                 item for item in symbols
                 if item["symbol"].upper() in requested_symbols
@@ -322,6 +372,7 @@ class BinanceSpotCollector:
             requested_assets = {
                 item.upper() for item in base_assets
             }
+
             symbols = [
                 item for item in symbols
                 if item["base_asset"].upper() in requested_assets
@@ -341,15 +392,33 @@ class BinanceSpotCollector:
 
         start_ms = int(start.timestamp() * 1000)
         end_ms = int(end.timestamp() * 1000)
-        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+        now_ms = int(
+            datetime.now(timezone.utc).timestamp() * 1000
+        )
+
         interval_ms = TIMEFRAME_MAP[timeframe]
+        total_symbols = len(symbols)
 
         try:
-            for item in symbols:
+            for symbol_index, item in enumerate(
+                symbols,
+                start=1,
+            ):
                 symbol = item["symbol"]
+
+                logger.info(
+                    "Binance backfill progress: %s/%s (%s), "
+                    "timeframe=%s.",
+                    symbol_index,
+                    total_symbols,
+                    symbol,
+                    timeframe,
+                )
 
                 try:
                     asset_symbol = self._database_asset_symbol(item)
+
                     asset = assets.get_by_symbol(asset_symbol)
 
                     if asset is None:
@@ -370,6 +439,7 @@ class BinanceSpotCollector:
                         remaining = (
                             max_candles_per_symbol - symbol_count
                         )
+
                         batch_limit = min(1000, remaining)
 
                         rows = self._get(
@@ -391,18 +461,22 @@ class BinanceSpotCollector:
                         for row in rows:
                             opened_ms = int(row[0])
                             closed_ms = int(row[6])
+
                             last_open_ms = opened_ms
 
                             if closed_ms >= now_ms:
                                 continue
 
-                            if opened_ms < start_ms or opened_ms > end_ms:
+                            if (
+                                opened_ms < start_ms
+                                or opened_ms > end_ms
+                            ):
                                 continue
 
                             if closed_ms > end_ms:
                                 continue
 
-                            candle = {
+                            candle_data = {
                                 "open_price": float(row[1]),
                                 "high_price": float(row[2]),
                                 "low_price": float(row[3]),
@@ -424,7 +498,7 @@ class BinanceSpotCollector:
                                 asset_id=asset.id,
                                 source_id=source.id,
                                 timeframe=timeframe,
-                                **candle,
+                                **candle_data,
                             )
 
                             result["collected"] += 1
@@ -442,7 +516,9 @@ class BinanceSpotCollector:
                         ):
                             break
 
-                        next_cursor = last_open_ms + interval_ms
+                        next_cursor = (
+                            last_open_ms + interval_ms
+                        )
 
                         if next_cursor <= cursor:
                             break
@@ -452,29 +528,57 @@ class BinanceSpotCollector:
                     if symbol_count == 0:
                         result["skipped"] += 1
 
+                    logger.info(
+                        "Binance backfill completed for %s: "
+                        "%s candles.",
+                        symbol,
+                        symbol_count,
+                    )
+
                 except Exception as exc:
                     session.rollback()
+
                     result["failed"] += 1
+
                     result["errors"].append(
-                        f"{symbol}: {type(exc).__name__}: {str(exc)[:200]}"
+                        f"{symbol}: {type(exc).__name__}: "
+                        f"{str(exc)[:200]}"
                     )
+
                     logger.exception(
-                        "Binance historical collection failed."
+                        "Binance historical collection failed "
+                        "for %s.",
+                        symbol,
                     )
 
             if result["failed"] and not result["collected"]:
                 result["status"] = "FAILED"
+
             elif result["failed"]:
                 result["status"] = "PARTIAL"
 
             source.last_success_at = datetime.now(timezone.utc)
+
             session.commit()
 
         except Exception:
             session.rollback()
             raise
 
-        result["finished_at"] = datetime.now(timezone.utc).isoformat()
+        result["finished_at"] = datetime.now(
+            timezone.utc
+        ).isoformat()
+
+        logger.info(
+            "Binance backfill summary: eligible=%s, "
+            "collected=%s, failed=%s, skipped=%s, status=%s.",
+            result["eligible_pairs"],
+            result["collected"],
+            result["failed"],
+            result["skipped"],
+            result["status"],
+        )
+
         return result
 
     def collect(
@@ -487,7 +591,9 @@ class BinanceSpotCollector:
         """Collect the latest closed candle for each eligible pair."""
 
         if timeframe not in TIMEFRAME_MAP:
-            raise ValueError(f"Unsupported timeframe: {timeframe}")
+            raise ValueError(
+                f"Unsupported timeframe: {timeframe}"
+            )
 
         assets = AssetRepository(session)
         sources = DataSourceRepository(session)
@@ -541,13 +647,14 @@ class BinanceSpotCollector:
 
                 for future in as_completed(futures):
                     try:
-                        item, candle = future.result()
+                        item, candle_data = future.result()
 
-                        if candle is None:
+                        if candle_data is None:
                             result["skipped"] += 1
                             continue
 
                         asset_symbol = self._database_asset_symbol(item)
+
                         asset = assets.get_by_symbol(asset_symbol)
 
                         if asset is None:
@@ -562,16 +669,19 @@ class BinanceSpotCollector:
                             asset_id=asset.id,
                             source_id=source.id,
                             timeframe=timeframe,
-                            **candle,
+                            **candle_data,
                         )
 
                         result["collected"] += 1
 
                     except Exception as exc:
                         result["failed"] += 1
+
                         result["errors"].append(
-                            f"{type(exc).__name__}: {str(exc)[:250]}"
+                            f"{type(exc).__name__}: "
+                            f"{str(exc)[:250]}"
                         )
+
                         logger.exception(
                             "Binance pair collection failed."
                         )
@@ -580,13 +690,18 @@ class BinanceSpotCollector:
 
             if result["failed"] and not result["collected"]:
                 source.last_error_at = datetime.now(timezone.utc)
+
                 result["status"] = "FAILED"
+
             elif result["failed"]:
                 result["status"] = "PARTIAL"
 
             session.commit()
 
-            result["finished_at"] = datetime.now(timezone.utc).isoformat()
+            result["finished_at"] = datetime.now(
+                timezone.utc
+            ).isoformat()
+
             return result
 
         except Exception:
